@@ -44,6 +44,7 @@ beforeEach(() => {
   vi.spyOn(api, 'preview').mockImplementation(async data => ({ commands: [data.address] }))
   vi.spyOn(api, 'cooldown').mockResolvedValue({ trx: 0, usdt: 0 })
   vi.spyOn(api, 'schedule').mockResolvedValue({ job: null })
+  vi.spyOn(api, 'reserve').mockRejectedValue(new Error('未模拟的预约请求'))
   vi.spyOn(api, 'check').mockResolvedValue({ trx: '5', usdt: '6' })
   vi.spyOn(api, 'preflight').mockResolvedValue({ message: '已就绪' })
   vi.spyOn(api, 'claim').mockResolvedValue({ code: 0, status: 'skipped', lines: ['已跳过'] })
@@ -65,6 +66,21 @@ it('Docker 构建在首次加载和重置时均使用独立账号', async () => 
   page.update({ botAccount: 2 })
   page.reset()
   expect(page.selection.value.botAccount).toBeNull()
+})
+
+it('指定时间晚于冷却限制才能确认，确认期间时间已过时不会转为立即领取', async () => {
+  const now = Date.now() / 1000
+  cool.usdt = now + 120
+  const page = await open()
+  await page.prepare(true, now + 179)
+  expect(api.preflight).not.toHaveBeenCalled()
+  await page.prepare(true, now + 180)
+  expect(page.canConfirm.value).toBe(true)
+  await vi.advanceTimersByTimeAsync(181000)
+  expect(page.canConfirm.value).toBe(false)
+  await page.submit()
+  expect(api.reserve).not.toHaveBeenCalled()
+  expect(api.claim).not.toHaveBeenCalled()
 })
 
 it('切换地址后，旧预览与旧余额晚到也不会覆盖新数据', async () => {

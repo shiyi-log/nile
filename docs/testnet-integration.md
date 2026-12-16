@@ -144,7 +144,7 @@ POST 请求使用上面的请求头，`Origin` 与实际访问的协议、主机
 - `/api/claim` 返回 HTTP 200 也要看业务结果。`code=0` 对应 `increased` 或 `skipped`，`1` 对应 `failed`、`restricted`、`username_required` 或 `group_muted`，`3` 对应 `uncertain`。`lines` 保留分币种提示，仍需逐项核对。服务端领取子进程超时为 360 秒，客户端应留出额外时间。
 - 失败响应含 `detail`。`403` 检查同源请求，`409` 检查账号、登录或任务占用，`422` 检查字段，`502` 表示余额读取失败。`GET /api/state` 中的冷却只有共享限制，指定账号请用 `/api/cooldown`。
 - `GET /api/state` 的 `groups` 返回群组列表，每项含 `id`、`name`、`url`。提交时仅传 `group` 编号（`en`、`zh1` 或 `zh2`），不接受自定义链接。缺省时使用英文群。原有的 `state.group` 保留英文群用户名，供旧版页面使用。
-- `GET /api/schedule` 可核对现有预约。`POST /api/schedule` 与申请使用相同表单，会授权冷却后向确认时的群组执行一次公开申请。旧预约没有群组字段时沿用英文群。不要把超时或跳过自动转成预约。
+- `GET /api/schedule` 可核对现有预约。`POST /api/schedule` 使用含 `confirmed: true` 的申请表单，可追加 `dueAt` 指定未来的 Unix 时间戳（整数秒）。省略时按当前冷却截止时间加 60 秒预约，要求所选币种仍有冷却。指定时可以无冷却，如有冷却则须比最晚截止时间至少晚 60 秒。确认后将按预约向选定的群组公开申请一次。旧预约没有群组字段时沿用英文群。不要把超时或跳过自动转成预约。
 
 ## 离线核对钱包
 

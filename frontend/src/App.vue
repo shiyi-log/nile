@@ -15,23 +15,27 @@ import WaterArtwork from './components/WaterArtwork.vue'
 import ModalPanel from './components/ModalPanel.vue'
 import TelegramPanel from './components/TelegramPanel.vue'
 import ScheduledClaim from './components/ScheduledClaim.vue'
+import ScheduleSettings from './components/ScheduleSettings.vue'
 
 const {
   selection, busy, serviceError, refresh, reset, settings, addressList, groups, groupById, update, prepare, submit,
   confirmation, cooling, remaining, commands, issue, usable, canApply, cooldownIssue, warning, check, balanceIssue,
   amounts, checking, latest, history, clearHistory,
-  job, dueAt, canConfirm, cancelSchedule,
+  job, scheduled, now, dueAt, canConfirm, cancelSchedule,
 } = useFaucet()
 
 const tabs = [
   { id: 'faucet', name: '水龙头', icon: Droplets, title: '测试币水龙头', note: '为 TRON 测试网地址领取 TRX 和 USDT' },
   { id: 'addresses', name: '地址簿', icon: BookUser, title: '地址簿', note: '选择一个公开地址，返回水龙头继续操作' },
-  { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '仅保留当前标签页最近 50 次申请的结果' },
+  { id: 'schedule', name: '定时任务', icon: CalendarClock, title: '定时任务', note: '指定领取时间，确认后只执行一次' },
+  { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '最近一次预约和当前标签页的申请记录' },
 ]
 const current = () => tabs.find(tab => '#' + tab.id === location.hash) ?? tabs[0]
 const tab = shallowRef(current())
+const scheduling = computed(() => tab.value.id === 'schedule')
 function navigate() {
   tab.value = current()
+  if (scheduling.value || tab.value.id === 'history') void refresh()
   window.scrollTo(0, 0)
 }
 window.addEventListener('hashchange', navigate)
@@ -47,7 +51,7 @@ const accountPanel = shallowRef<AccountPanel>()
 function useStandalone() {
   update({ botAccount: null })
   accountPanel.value = undefined
-  location.hash = 'faucet'
+  if (!scheduling.value) location.hash = 'faucet'
 }
 const resultPanel = useTemplateRef('resultPanel')
 watch(latest, () => resultPanel.value?.scrollIntoView({ block: 'nearest' }), { flush: 'post' })
@@ -70,10 +74,10 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         <a v-for="item in tabs" :key="item.id" :href="'#' + item.id" :aria-current="item.id === tab.id ? 'page' : undefined">
           <component :is="item.icon" :size="18"/>{{ item.name }}
         </a>
-        <button type="button" :disabled="!!busy" @click="accountPanel = 'login'"><LogIn :size="18"/>账号登录</button>
-        <button type="button" :disabled="!!busy" @click="accountPanel = 'settings'"><KeyRound :size="18"/>API 设置</button>
       </nav>
       <div class="actions tools">
+        <button class="account-tool" aria-label="账号登录" title="账号登录" type="button" :disabled="!!busy" @click="accountPanel = 'login'"><LogIn :size="18"/><span>账号登录</span></button>
+        <button class="account-tool" aria-label="API 设置" title="API 设置" type="button" :disabled="!!busy" @click="accountPanel = 'settings'"><KeyRound :size="18"/><span>API 设置</span></button>
         <span class="online" :class="{offline: serviceError || !settings}">
           <i/>{{ serviceError ? '本地服务离线' : settings ? '本地服务在线' : '连接中' }}
         </span>
@@ -91,6 +95,10 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <div class="title">
         <h1>{{ tab.title }}</h1>
         <p>{{ tab.note }}</p>
+        <div v-if="tab.id === 'faucet'" class="actions shortcuts">
+          <a href="#history"><History :size="16"/>查看操作记录</a>
+          <a href="#schedule"><CalendarClock :size="16"/>{{ scheduled ? '管理定时任务' : '设置定时任务' }}</a>
+        </div>
       </div>
       <div v-if="serviceError" role="alert" class="notice error between">
         {{ serviceError }}
@@ -100,19 +108,23 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         <LoaderCircle class="spin" :size="18"/>
         {{ busy === 'claim' ? '申请处理中。发送后将观察约 90 秒的余额变化，请勿重复发送。' : busy === 'schedule' ? '正在更新预约…' : '正在本地检查发送账号…' }}
       </div>
-      <template v-if="tab.id === 'faucet'">
-        <ScheduledClaim v-if="job && job.status !== 'cancelled'" :job="job" :group="groupById.get(job.group)"
+      <template v-if="tab.id === 'faucet' || scheduling">
+        <ScheduledClaim v-if="job && (scheduling || scheduled || job.status === 'finished')" :job="job" :group="groupById.get(job.group)"
           :busy="!!busy" @cancel="cancelSchedule"/>
-        <div class="workspace">
+        <div v-if="scheduling && scheduled && warning" class="notice error" role="alert">{{ warning }}</div>
+        <div v-if="!scheduling || !scheduled" class="workspace">
           <FaucetForm :model="selection" :groups="groups" :addresses="addressList" :enabled="canApply" :busy="busy"
+            :schedule-only="scheduling"
             :cooling="cooling" :can-reserve="!!dueAt" :standalone="!!settings?.standalone" :issue="issue || cooldownIssue || warning"
             @update="update" @reset="reset" @prepare="prepare()" @reserve="prepare(true)" @login="accountPanel = 'login'"/>
-          <div class="overview">
+          <ScheduleSettings v-if="scheduling" :now="now" :earliest="dueAt" :enabled="canApply" :busy="!!busy"
+            :issue="issue || cooldownIssue || warning" @prepare="prepare(true, $event)"/>
+          <div v-else class="overview">
             <AccountOverview :group="serviceError ? undefined : groupById.get(selection.group)" :amounts="amounts" :checking="checking"
               :remaining="remaining" :commands="commands" :asset="selection.asset" :can-apply="canApply" :disabled="!usable || !!busy" :issue="balanceIssue" @check="check"/>
           </div>
         </div>
-        <div v-if="latest" ref="resultPanel" role="status" class="panel result">
+        <div v-if="latest && !scheduling" ref="resultPanel" role="status" class="panel result">
           <strong :class="latest.result.status">{{ statuses[latest.result.status] }}</strong>
           <span> · {{ sender(latest.data.botAccount) }} · {{ groupById.get(latest.data.group)?.name }}</span>
           <ClaimDetails :result="latest.result" :group="groupById.get(latest.data.group)"/>
@@ -128,13 +140,16 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <template v-else-if="tab.id === 'addresses'">
         <AddressBook :addresses="addressList" :current="selection.address" @select="selectAddress"/>
       </template>
-      <OperationHistory v-else :entries="history" :group-by-id="groupById" @clear="clearHistory"/>
+      <template v-else>
+        <ScheduledClaim v-if="job" :job="job" :group="groupById.get(job.group)" :busy="!!busy" read-only/>
+        <OperationHistory :entries="history" :group-by-id="groupById" @clear="clearHistory"/>
+      </template>
     </div>
   </main>
 
   <TelegramPanel v-if="accountPanel" :initial="accountPanel" @close="accountPanel = undefined"
     @logged-in="refresh" @use-account="useStandalone"/>
-  <ModalPanel v-if="confirmation" :title="confirmation.dueAt ? '预约冷却后自动领取' : '确认发送领取指令'" @close="confirmation = undefined">
+  <ModalPanel v-if="confirmation" :title="confirmation.dueAt ? '确认定时任务' : '确认发送领取指令'" @close="confirmation = undefined">
     <p class="confirm-note"><Info :size="18"/>请确认发送账号已加入所选群组并设置了 Telegram 用户名。发送后，群成员能看到你的个人账号和接收地址。</p>
     <dl>
       <dt>测试网络</dt><dd>{{ networks[confirmation.data.network] }}</dd>
@@ -152,7 +167,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <strong>{{ claimLabels[commandCoin(cmd)] }}</strong> {{ cmd }}
     </div>
     <p>{{ confirmation.message }}</p>
-    <p v-if="confirmation.dueAt">所有选中币种冷却结束 1 分钟后，使用此账号自动发送一次。请保持本机服务在线，延迟超过 4 小时自动取消。你可以在执行前取消预约。</p>
+    <p v-if="confirmation.dueAt">将按上方本地时间自动申请一次。请保持本机服务在线，延迟超过 4 小时自动过期。执行前可在「定时任务」中取消。</p>
     <p v-else-if="confirmation.data.asset === 'both' && (remaining.trx || remaining.usdt)">
       {{ remaining.trx ? 'TRX' : 'USDT' }} 仍在冷却，脚本将按发送时的冷却状态跳过相应指令。
     </p>
@@ -181,14 +196,15 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
 
 <style scoped>
 header { background: var(--surface); border-bottom: 1px solid var(--line); }
-.header-inner { display: flex; align-items: center; height: 76px; gap: clamp(24px, 4vw, 62px); white-space: nowrap; }
+.header-inner { display: flex; align-items: center; height: 76px; gap: clamp(18px, 2.5vw, 34px); white-space: nowrap; }
 .brand { color: var(--ink); display: flex; align-items: center; font-size: 23px; font-weight: 760; gap: 9px; letter-spacing: -.8px; }
-nav { height: 100%; display: flex; align-items: stretch; gap: clamp(16px, 2vw, 32px); }
-nav a,nav button { color: var(--muted); display: flex; gap: 8px; align-items: center; font-size: 15px; font-weight: 550; position: relative; padding: 0 3px; }
-nav a[aria-current],nav a:hover,nav button:hover,footer a:hover { color: var(--blue); }
+nav { height: 100%; display: flex; align-items: stretch; gap: clamp(14px, 1.5vw, 24px); }
+nav a,.account-tool { color: var(--muted); display: flex; gap: 7px; align-items: center; font-size: 15px; font-weight: 550; position: relative; padding: 0 3px; }
+.account-tool { font-size: 14px; min-height: 36px; }
+nav a[aria-current],nav a:hover,.account-tool:hover,footer a:hover { color: var(--blue); }
 nav a[aria-current]::after { content: ''; background: currentColor; height: 3px; border-radius: 3px; position: absolute; inset: auto 0 -1px; }
 .tools { margin-left: auto; gap: 9px; }
-.online { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; }
+.online { display: inline-flex; align-items: center; gap: 9px; margin-left: 10px; color: var(--muted); font-size: 13px; }
 .online::after { content: ''; height: 20px; width: 1px; background: var(--border); margin: 0 6px 0 13px; }
 .online i { background: #12b87e; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 4px #0fc98417; }
 .offline i { background: #d79c40; box-shadow: none; }
@@ -197,6 +213,8 @@ main { position: relative; }
 .title { height: 188px; display: flex; flex-direction: column; justify-content: center; gap: 12px; }
 h1 { font-size: 36px; line-height: 1.3; font-weight: 700; letter-spacing: -.9px; margin: 0; }
 .title p { font-size: 16px; margin: 0; color: var(--muted); }
+.shortcuts a { display: inline-flex; gap: 7px; align-items: center; color: var(--blue); background: var(--surface); border: 1px solid var(--border); font-size: 14px; font-weight: 550; border-radius: 9px; padding: 8px 13px; }
+.shortcuts a:hover { background: var(--tint); border-color: var(--blue); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr); gap: 24px; }
 .overview { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr 1.28fr; gap: 22px; }
 .workspace > * { min-width: 0; }
@@ -211,14 +229,16 @@ dl { display: grid; grid-template-columns: 85px 1fr; gap: 10px; font-size: 14px;
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .result { margin-top: 20px; line-height: 1.85; font-size: 14px; overflow-wrap: anywhere; scroll-margin-bottom: 25px; }
-@media(max-width: 1080px) {
+@media(max-width: 1180px) {
   .header-inner { gap: 23px; }
   nav { gap: 12px; }
-  nav a,nav button { font-size: 14px; gap: 5px; }
+  nav a { font-size: 14px; gap: 5px; }
   .online { font-size: 0; gap: 0; }
   .online::after { display: none; }
 }
 @media(max-width: 1000px) {
+  .account-tool span { display: none; }
+  .account-tool { justify-content: center; width: 32px; }
   .workspace { gap: 16px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
   .overview { gap: 16px; }
 }
@@ -234,19 +254,24 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .brand { font-size: 20px; height: 62px; gap: 6px; }
   .brand img { width: 29px; }
   nav { order: 3; width: 100%; height: 45px; justify-content: space-between; gap: 0; }
-  nav a,nav button { font-size: 14px; justify-content: center; gap: 6px; padding: 0 5px; }
+  nav a { font-size: 14px; justify-content: center; gap: 6px; padding: 0 5px; }
   nav svg { display: block; }
-  .title { height: 143px; gap: 8px; }
+  .title { min-height: 120px; height: auto; padding-block: 22px; gap: 8px; }
   h1 { font-size: 29px; }
   .title p { font-size: 14px; }
   footer { flex-direction: column; gap: 14px; }
 }
 @media(max-width: 540px) {
   nav { height: 56px; }
-  nav a,nav button { padding: 0 3px; font-size: 12px; flex-direction: column; gap: 4px; }
-  .title { height: 125px; }
+  nav a { flex: 1; padding: 0 3px; font-size: 13px; flex-direction: column; gap: 4px; }
+  .shortcuts a { font-size: 13px; padding: 9px 10px; gap: 5px; }
   h1 { font-size: 26px; }
   .title p { font-size: 12px; max-width: 75%; }
-  .online { font-size: 0; gap: 0; }
+  .online { font-size: 0; gap: 0; margin-inline: 4px; }
+}
+@media(max-width: 355px) {
+  .brand { font-size: 16px; gap: 2px; }
+  .tools { gap: 0; }
+  .online { display: none; }
 }
 </style>

@@ -252,3 +252,41 @@ def test_standalone_preflight_only_checks_files(client):
     assert "private-detail" not in response.text
     web.faucet._bot_request.assert_not_called()
     web.TronReadonlyClient.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, 0, -1, True, "1800000000", 1.5, 1_800_000_000_000])
+def test_schedule_rejects_malformed_explicit_time_before_account_lookup(client, value):
+    form = FORM | {"confirmed": True, "dueAt": value}
+    response = client.post("/api/schedule", headers=HEADERS, json=form)
+    assert_error(response, 422)
+    assert "预约时间" in response.json()["detail"]
+    web.faucet._bot_request.assert_not_called()
+    assert not web.faucet.STATE_DIR.exists()
+
+
+def test_explicit_time_requires_confirmed_schedule_and_is_not_a_claim(client):
+    form = FORM | {"dueAt": int(time.time()) + 3600}
+    assert_error(client.post("/api/schedule", headers=HEADERS, json=form), 422)
+    assert_error(client.post("/api/schedule", headers=HEADERS, json=form | {"confirmed": False}), 422)
+    assert_error(client.post("/api/claim", headers=HEADERS, json=form | {"confirmed": True}), 422)
+    for path in ("preview", "preflight", "cooldown"):
+        assert_error(client.post(f"/api/{path}", headers=HEADERS, json=form), 422)
+    web.faucet._bot_request.assert_not_called()
+    assert not web.faucet.STATE_DIR.exists()
+
+
+def test_custom_schedule_without_cooldown_preserves_time_and_can_be_cancelled(client, monkeypatch):
+    key = "a" * 64
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    form = FORM | {"group": "zh2", "confirmed": True}
+    now = int(time.time())
+    assert_error(client.post("/api/schedule", headers=HEADERS, json=form | {"dueAt": now}), 409)
+    assert client.get("/api/schedule").json() == {"job": None}
+    response = client.post("/api/schedule", headers=HEADERS, json=form | {"dueAt": now + 3600})
+    assert response.status_code == 200 and key not in response.text
+    job = response.json()["job"]
+    assert (job["dueAt"], job["group"], job["status"]) == (now + 3600, "zh2", "pending")
+    assert client.get("/api/schedule").json()["job"] == job
+    response = client.post("/api/schedule/cancel", headers=HEADERS, json={"id": job["id"]})
+    assert response.json()["job"]["status"] == "cancelled"
+    web.TronReadonlyClient.assert_not_called()

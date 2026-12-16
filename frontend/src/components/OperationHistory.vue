@@ -17,6 +17,7 @@ const clearing = shallowRef(false)
       <h2><History/>申请记录</h2>
       <button type="button" class="link muted" :disabled="!entries.length" @click="clearing = true"><Trash2 :size="16"/> 清空记录</button>
     </div>
+    <p class="hint">保留当前标签页最近 50 次手动申请。命令行和其他标签页的操作不会显示在这里。</p>
     <div v-if="!entries.length" class="empty">本次会话还没有申请记录。<a href="#faucet">前往水龙头</a></div>
     <details v-for="entry in entries" :key="entry.timestamp">
       <summary>
@@ -32,7 +33,7 @@ const clearing = shallowRef(false)
       </div>
     </details>
     <ModalPanel v-if="clearing" title="清空操作记录" @close="clearing = false">
-      <p>只会清除当前标签页的申请记录，领取冷却时间保持不变。</p>
+      <p>只会清除当前标签页的申请记录，预约和领取冷却时间保持不变。</p>
       <div class="modal-actions">
         <button class="secondary" @click="clearing = false">取消</button>
         <button class="primary" @click="$emit('clear'); clearing = false">确认清空</button>
@@ -43,6 +44,7 @@ const clearing = shallowRef(false)
 
 <style scoped>
 .between { margin-bottom: 20px; }
+.hint { margin: 0 0 16px; }
 details { border-top: 1px solid var(--line); font-size: 14px; }
 summary { display: grid; grid-template-columns: 1fr 1fr 2.2fr minmax(180px, 1fr); gap: 12px; align-items: center; padding: 20px 0; cursor: pointer; }
 summary span { text-align: right; }
