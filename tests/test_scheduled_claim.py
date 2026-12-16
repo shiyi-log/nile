@@ -52,6 +52,58 @@ def test_needs_a_current_cooldown_on_selected_asset(clock):
     scheduled_claim.run_claim.assert_not_called()
 
 
+def test_custom_time_without_cooldown_runs_once_for_bound_account(clock):
+    job = scheduled_claim.reserve(**FORM, due_at=NOW + 300, group="zh1")
+    assert job["dueAt"] == NOW + 300
+    assert KEY not in json.dumps(job)
+    with pytest.raises(faucet.FaucetError, match="不能覆盖"):
+        scheduled_claim.reserve(**FORM, due_at=NOW + 500)
+    clock.return_value = NOW + 299
+    assert scheduled_claim.run_due(job["id"]) == job
+    scheduled_claim.run_claim.assert_not_called()
+    clock.return_value += 1
+    assert scheduled_claim.run_due(job["id"])["status"] == "finished"
+    scheduled_claim.run_due(job["id"])
+    scheduled_claim.run_claim.assert_called_once_with(**FORM, group="zh1", expected_account_key=KEY)
+
+
+@pytest.mark.parametrize("due_at", [NOW - 1, NOW, NOW + 10.5, True, "1800000001", 253402300800])
+def test_invalid_custom_time_never_creates_a_job(clock, due_at):
+    with pytest.raises(faucet.FaucetError, match="预约时间"):
+        scheduled_claim.reserve(**FORM, due_at=due_at)
+    assert scheduled_claim.public_state() is None
+    scheduled_claim.run_claim.assert_not_called()
+
+
+def test_custom_time_rechecked_after_local_account_lookup(clock):
+    def lookup(item):
+        clock.return_value = NOW + 5
+        return KEY
+
+    faucet._account_key.side_effect = lookup
+    with pytest.raises(faucet.FaucetError, match="当前时间"):
+        scheduled_claim.reserve(**FORM, due_at=NOW + 4)
+    assert scheduled_claim.public_state() is None
+    scheduled_claim.run_claim.assert_not_called()
+
+
+@pytest.mark.parametrize("asset,offset", [("trx", 300), ("usdt", 500), ("both", 500)])
+def test_custom_time_respects_latest_selected_cooldown_and_buffer(clock, asset, offset):
+    (faucet.STATE_DIR / "telegram.until").write_text(str(NOW + 200))
+    (faucet.STATE_DIR / "nile-usdt.until").write_text(str(NOW + 500))
+    faucet._cooldown("nile", "trx", KEY).write_text(str(NOW + 300))
+    due_at = NOW + offset + 60
+    with pytest.raises(faucet.FaucetError, match="冷却结束"):
+        scheduled_claim.reserve(**(FORM | {"asset": asset}), due_at=due_at - 1)
+    assert scheduled_claim.public_state() is None
+    job = scheduled_claim.reserve(**(FORM | {"asset": asset}), due_at=due_at)
+    assert job["dueAt"] == due_at
+    assert scheduled_claim.cancel(job["id"])["status"] == "cancelled"
+    later = scheduled_claim.reserve(**(FORM | {"asset": asset}), due_at=due_at + 120)
+    assert later["dueAt"] == due_at + 120
+    scheduled_claim.run_claim.assert_not_called()
+
+
 @pytest.mark.parametrize("asset,offset", [("trx", 300), ("usdt", 500), ("both", 500)])
 def test_due_date_includes_only_relevant_account_and_shared_limits(clock, asset, offset):
     (faucet.STATE_DIR / "telegram.until").write_text(str(NOW + 200))

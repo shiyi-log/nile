@@ -17,6 +17,7 @@ const props = defineProps<{
   canReserve: boolean
   enabled: boolean
   issue: string
+  scheduleOnly?: boolean
 }>()
 const emit = defineEmits<{
   update: [patch: Partial<RequestData>]
@@ -129,7 +130,7 @@ function saveAccount() {
           {{ model.asset.toUpperCase() }}
         </span>
       </label>
-      <div>
+      <div v-if="!scheduleOnly">
         <div v-if="issue" class="error" role="alert">{{ issue }}</div>
         <div v-else class="hint"><Clock3 :size="15"/>同一账号在每个网络每种币 24 小时可领一次</div>
         <button class="claim" :class="cooling && canReserve ? 'secondary' : 'primary'" type="button" :disabled="!enabled || cooling || !!busy" @click="emit('prepare')">

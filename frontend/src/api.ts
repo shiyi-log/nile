@@ -106,7 +106,8 @@ export const telegram = {
 export const api = {
   state: () => request<State>('state'),
   schedule: () => request<{ job: ScheduledJob | null }>('schedule'),
-  reserve: (data: RequestData) => request<{ job: ScheduledJob }>('schedule', { ...data, confirmed: true }),
+  reserve: (data: RequestData, dueAt?: number) =>
+    request<{ job: ScheduledJob }>('schedule', { ...data, dueAt, confirmed: true }),
   cancelSchedule: (id: string) => request<{ job: ScheduledJob }>('schedule/cancel', { id }),
   preview: (data: RequestData, signal: AbortSignal) =>
     request<{ commands: string[] }>('preview', data, signal),

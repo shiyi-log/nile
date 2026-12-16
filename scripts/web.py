@@ -49,7 +49,7 @@ async def _watch_schedule(stop: asyncio.Event) -> None:
             await asyncio.to_thread(_run_due)
         except Exception:
             # 不记录登录资料、原始异常和地址。临时锁冲突或文件不可用时保留任务状态。
-            logging.getLogger("uvicorn.error").warning("无法检查本机冷却预约，请检查任务状态。")
+            logging.getLogger("uvicorn.error").warning("无法检查本机预约，请检查任务状态。")
         try:
             await asyncio.wait_for(stop.wait(), timeout=5)
         except TimeoutError:
@@ -124,6 +124,7 @@ async def invalid_request(request: Request, error: RequestValidationError):
         "below": "余额阈值仅适用于单币，必须是正数，最多六位小数。",
         "botAccount": "请填写有效的个人账号编号。",
         "confirmed": "请先确认向 Telegram 群公开发送领取指令。",
+        "dueAt": "请选择有效的预约时间。",
         "apiId": "请输入有效的 Telegram API ID。",
         "apiHash": "Telegram API Hash 应为 32 位十六进制字符。",
         "phone": "请输入包含国家码的国际格式手机号。",
@@ -185,6 +186,18 @@ class Claim(Selection):
     def explicit_confirmation(cls, value: bool) -> bool:
         if not value:
             raise ValueError("请确认发送")
+        return value
+
+
+class Schedule(Claim):
+    due_at: int | None = Field(default=None, alias="dueAt", gt=0, le=scheduled_claim.MAX_DUE_AT)
+
+    @field_validator("due_at")
+    @classmethod
+    def explicit_time(cls, value: int | None) -> int:
+        # 省略时间才表示冷却后预约，显式空值不能悄悄改为自动计算。
+        if value is None:
+            raise ValueError("预约时间不能为空")
         return value
 
 
@@ -320,13 +333,14 @@ def schedule() -> ScheduleResponse:
 
 
 @app.post("/api/schedule")
-def reserve(selection: Claim) -> ScheduleResponse:
+def reserve(selection: Schedule) -> ScheduleResponse:
     if selection.bot_account is None:
         _require_standalone()
     with _claim_operation():
         return ScheduleResponse(job=scheduled_claim.reserve(
             network=selection.network, address=selection.address, asset=selection.asset,
             below=selection.below, bot_account=selection.bot_account, group=selection.group,
+            due_at=selection.due_at,
         ))
 
 

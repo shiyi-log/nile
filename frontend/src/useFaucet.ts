@@ -85,7 +85,8 @@ export function useFaucet() {
   const now = shallowRef(Math.floor(Date.now() / 1000))
   const addressList = computed(() => settings.value?.addresses ?? [])
   const initial = (): RequestData => ({
-    network: 'nile', group: defaultGroup, address: addressList.value[0] ?? '', asset: 'both', botAccount: 1, below: null,
+    network: 'nile', group: defaultGroup, address: addressList.value[0] ?? '', asset: 'both', below: null,
+    botAccount: import.meta.env.VITE_DEFAULT_ACCOUNT === 'standalone' ? null : 1,
   })
   const selection = shallowRef<RequestData>(initial())
   const groups = computed(() => settings.value?.groups ?? [])
@@ -96,7 +97,9 @@ export function useFaucet() {
   const latest = shallowRef<Entry>()
   const busy = shallowRef<'preflight' | 'claim' | 'schedule' | ''>('')
   const warning = shallowRef('')
-  const confirmation = shallowRef<{ data: RequestData; message: string; commands: string[]; dueAt?: number }>()
+  const confirmation = shallowRef<{
+    data: RequestData; message: string; commands: string[]; dueAt?: number; customTime?: boolean
+  }>()
   const job = shallowRef<ScheduledJob | null>(null)
   const scheduled = computed(() => job.value?.status === 'pending' || job.value?.status === 'running')
   let jobVersion = 0
@@ -142,9 +145,18 @@ export function useFaucet() {
     const wait = asset === 'both' ? Math.max(remaining.value.trx, remaining.value.usdt) : remaining.value[asset]
     return wait && !scheduled.value ? now.value + wait + 60 : undefined
   })
+  function allowed(reserve: boolean, time?: number) {
+    if (!canApply.value) return false
+    if (!reserve) return !cooling.value
+    if (scheduled.value) return false
+    if (time === undefined) return dueAt.value !== undefined
+    return Number.isSafeInteger(time) && time > now.value && time >= (dueAt.value ?? 0)
+  }
   const canConfirm = computed(() => {
-    if (!canApply.value || !confirmation.value) return false
-    return confirmation.value.dueAt ? confirmation.value.dueAt === dueAt.value : !cooling.value
+    const pending = confirmation.value
+    if (!pending || pending.data !== selection.value) return false
+    if (pending.customTime) return allowed(true, pending.dueAt)
+    return pending.dueAt === undefined ? allowed(false) : allowed(true) && pending.dueAt === dueAt.value
   })
   let loading = false
   async function refresh() {
@@ -184,16 +196,19 @@ export function useFaucet() {
     try { sessionStorage.setItem(historyStorageName, JSON.stringify(entries)) } catch { /* 隐私模式下保留内存记录。 */ }
   }
 
-  async function prepare(reserve = false) {
-    if (!canApply.value || busy.value || confirmation.value || (reserve ? !dueAt.value : cooling.value)) return
+  async function prepare(reserve = false, time?: number) {
+    if (busy.value || confirmation.value || !allowed(reserve, time)) return
     warning.value = ''
     latest.value = undefined
     busy.value = 'preflight'
     const data = selection.value
     try {
       const result = await api.preflight(data)
-      if (canApply.value && (reserve ? dueAt.value : !cooling.value)) {
-        confirmation.value = { data, message: result.message, commands: preview.commands.value, dueAt: reserve ? dueAt.value : undefined }
+      if (data === selection.value && allowed(reserve, time)) {
+        confirmation.value = {
+          data, message: result.message, commands: preview.commands.value,
+          dueAt: reserve ? time ?? dueAt.value : undefined, customTime: reserve && time !== undefined,
+        }
       }
     } catch (error) {
       warning.value = message(error)
@@ -228,8 +243,9 @@ export function useFaucet() {
     const pending = confirmation.value
     if (!pending || busy.value || pending.data !== selection.value || !canConfirm.value) return
     confirmation.value = undefined
-    if (pending.dueAt) {
-      await changeSchedule(() => api.reserve(pending.data))
+    if (pending.dueAt !== undefined) {
+      // 自选时间按确认的一刻传递，冷却后预约仍由服务端基于当前账号重新计算。
+      await changeSchedule(() => api.reserve(pending.data, pending.customTime ? pending.dueAt : undefined))
       return
     }
     busy.value = 'claim'
@@ -259,7 +275,7 @@ export function useFaucet() {
   return {
     settings, serviceError, addressList, groups, groupById, selection, ...preview, ...balance, warning, usable, canApply, cooldownIssue, busy,
     remaining, cooling, confirmation, latest, history, refresh, reset, update, prepare, submit,
-    job, dueAt, canConfirm, cancelSchedule,
+    job, scheduled, now, dueAt, canConfirm, cancelSchedule,
     clearHistory: () => { save([]); latest.value = undefined },
   }
 }

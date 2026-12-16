@@ -1,0 +1,22 @@
+name: nile
+services:
+  web:
+    image: nile-faucet:local
+    build: .
+    user: "${NILE_UID:?请设置当前用户的 UID}:${NILE_GID:?请设置当前用户的 GID}"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    ports:
+      - "127.0.0.1:2250:2250"
+    volumes:
+      - type: bind
+        source: ${HOME}/.config/heyue-testnet-faucet
+        target: /home/nile/.config/heyue-testnet-faucet
+        bind:
+          create_host_path: false

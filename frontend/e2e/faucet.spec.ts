@@ -48,13 +48,18 @@ async function openFaucet(
   let loggedIn = false
   let job: ScheduledJob | null = null
   const status = () => ({ configured, loggedIn, apiIdHint: configured ? '****42' : null })
-  // 导航前即拦截整个浏览器上下文。只有本地页面和静态资源能访问服务。
+  // 直接读取本次构建产物，不依赖正在运行的容器，也不向真实服务提交操作。
   await page.context().route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== 'http://127.0.0.1:2250') return route.abort()
     if (!url.pathname.startsWith('/api/')) {
-      return request.method() === 'GET' ? route.continue() : route.abort()
+      if (request.method() !== 'GET') return route.abort()
+      if (url.pathname === '/') return route.fulfill({ path: 'dist/index.html' })
+      if (url.pathname === '/drop.svg' || /^\/assets\/[\w.-]+$/.test(url.pathname)) {
+        return route.fulfill({ path: 'dist' + url.pathname })
+      }
+      return route.abort()
     }
     if (url.pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({ json: {
@@ -106,14 +111,19 @@ async function openFaucet(
         return route.fulfill({ json: cooldowns[data.botAccount]?.[data.network] ?? { trx: 0, usdt: 0 } })
       case '/api/schedule': {
         calls.schedule.push(data)
-        if (data.confirmed !== true || job?.status === 'pending') {
+        if (data.confirmed !== true || job?.status === 'pending' || job?.status === 'running') {
           return route.fulfill({ status: 409, json: { detail: '未确认预约或已有预约' } })
         }
         const { network, address, asset, botAccount, below, group } = data
-        const until = cooldowns[botAccount]?.[network]
+        const remaining = cooldowns[botAccount]?.[network]
+        const until = Math.max(asset === 'usdt' ? 0 : remaining?.trx ?? 0, asset === 'trx' ? 0 : remaining?.usdt ?? 0)
+        const dueAt = data.dueAt ?? until + 60
+        if (!Number.isSafeInteger(dueAt) || dueAt <= Date.now() / 1000 || dueAt < until + 60) {
+          return route.fulfill({ status: 409, json: { detail: '预约时间无效' } })
+        }
         job = {
           id: 'fixture-job', network, address, asset, botAccount, below, group,
-          dueAt: Math.max(until?.trx ?? 0, until?.usdt ?? 0) + 60, status: 'pending', result: null,
+          dueAt, status: 'pending', result: null,
         }
         return route.fulfill({ json: { job } })
       }
@@ -147,6 +157,76 @@ async function openConfirmation(page: Page) {
   await expect(dialog.getByRole('button', { name: '确认发送' })).toBeEnabled()
   return dialog
 }
+
+function navigationLink(page: Page, name: '操作记录' | '定时任务') {
+  return page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true })
+}
+
+test('无冷却也能从主导航指定时间，确认后只预约一次并在操作记录查看取消结果', async ({ page }) => {
+  const calls = await openFaucet(page)
+  const history = navigationLink(page, '操作记录')
+  const schedule = navigationLink(page, '定时任务')
+  await expect(history).toHaveAttribute('href', '#history')
+  await expect(schedule).toHaveAttribute('href', '#schedule')
+  await expect(history).toBeInViewport({ ratio: 1 })
+  await expect(schedule).toBeInViewport({ ratio: 1 })
+  await schedule.click()
+  await expect(schedule).toHaveAttribute('aria-current', 'page')
+  const when = page.locator('input[type="datetime-local"]').and(page.getByLabel('指定时间'))
+  await expect(when).toBeVisible()
+  // 模拟手机和桌面都按浏览器的本地时区填写，不依赖测试进程的时区。
+  const target = await page.evaluate(() => {
+    const date = new Date()
+    date.setDate(date.getDate() + 1)
+    date.setHours(11, 25, 0, 0)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return {
+      local: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T11:25`,
+      dueAt: date.getTime() / 1000,
+    }
+  })
+  await when.fill(target.local)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.getByRole('button', { name: '设置定时任务', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('11:25')
+  expect(calls.schedule).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认预约' }).click()
+  const scheduled = page.getByRole('region', { name: '领取预约' })
+  await expect(scheduled).toContainText('待执行')
+  await expect(scheduled.locator('time')).toHaveAttribute('datetime', new Date(target.dueAt * 1000).toISOString())
+  expect(calls.schedule).toEqual([expect.objectContaining({
+    address: addresses[0], network: 'nile', asset: 'both', dueAt: target.dueAt, confirmed: true,
+  })])
+  await scheduled.getByRole('button', { name: '取消预约', exact: true }).click()
+  expect(calls.cancel).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认取消' }).click()
+  await expect(dialog).toBeHidden()
+  await history.click()
+  await expect(history).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('main')).toContainText('已取消')
+  await expect(page.getByRole('main')).toContainText(addresses[0])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  expect(calls.cancel).toEqual([{ id: 'fixture-job' }])
+  expect(calls.schedule).toHaveLength(1)
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('首页快捷入口可以查记录和选最早时间，关闭确认框不创建任务', async ({ page }) => {
+  const until = Math.floor(Date.now() / 1000) + 3600
+  const calls = await openFaucet(page, 'failed', { cooldowns: { 1: { nile: { trx: until, usdt: until + 120 } } } })
+  await page.getByRole('link', { name: '查看操作记录' }).click()
+  await expect(page.getByRole('heading', { name: '申请记录' })).toBeVisible()
+  await page.getByRole('link', { name: '前往水龙头' }).click()
+  await page.getByRole('link', { name: '设置定时任务' }).click()
+  await page.getByRole('button', { name: '使用最早时间' }).click()
+  const time = await page.getByLabel('指定时间').inputValue()
+  expect(await page.evaluate(value => new Date(value).getTime() / 1000, time)).toBe(until + 180)
+  await page.getByRole('button', { name: '设置定时任务' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click()
+  expect(calls.schedule).toHaveLength(0)
+  expect(calls.claim).toHaveLength(0)
+})
 
 test('双币预览不发送，查询后切换网络清除旧余额并更新指令', async ({ page }) => {
   const calls = await openFaucet(page)
@@ -311,7 +391,7 @@ test('切换中文领取群同步预览并只向确认的群申请，重置后�
   await page.getByRole('button', { name: '重置' }).click()
   await expect(group).toHaveValue('en')
   await expect(preview.getByRole('link')).toHaveAttribute('href', groups[0].url)
-  await page.getByRole('link', { name: '操作记录' }).click()
+  await navigationLink(page, '操作记录').click()
   await page.reload()
   await page.getByText('当前群组发言受限', { exact: true }).click()
   await expect(page.getByText(groups[2].name, { exact: false })).toBeVisible()
@@ -325,7 +405,7 @@ test('公开群发言限制在结果和本次会话记录里独立显示', async
   await expect(page.getByText('账号公开群发言受限')).toBeVisible()
   await expect(page.getByText(restricted)).toBeVisible()
   await expect(page.getByRole('link', {name: '查看限制详情'})).toHaveAttribute('href', 'https://t.me/SpamBot')
-  await page.getByRole('link', {name: '操作记录'}).click()
+  await navigationLink(page, '操作记录').click()
   await page.getByText('账号公开群发言受限').click()
   await expect(page.getByText(restricted)).toBeVisible()
   await expect(page.getByRole('link', {name: '查看限制详情'})).toBeVisible()
@@ -355,7 +435,7 @@ for (const [status, title] of [
     }
 
     await expectGroupResult()
-    await page.getByRole('link', { name: '操作记录' }).click()
+    await navigationLink(page, '操作记录').click()
     await expect(page.getByRole('heading', { name: '申请记录' })).toBeVisible()
     await page.getByText(title, { exact: true }).click()
     await expectGroupResult()
@@ -392,7 +472,7 @@ test('设置个人账号和余额阈值，确认时核对参数，历史仅在�
   await dialog.getByRole('button', {name: '确认发送'}).click()
   await expect(page.getByText(denied)).toBeVisible()
   expect(calls.claim).toEqual([expect.objectContaining({botAccount: 3, below: '12.5', asset: 'usdt'})])
-  await page.getByRole('link', {name: '操作记录'}).click()
+  await navigationLink(page, '操作记录').click()
   await page.reload()
   await page.getByText('申请失败').click()
   await expect(page.getByText(denied)).toBeVisible()

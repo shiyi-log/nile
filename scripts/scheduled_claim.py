@@ -17,6 +17,8 @@ from scripts.faucet_groups import DEFAULT_GROUP, GroupId
 from scripts.web_claim import ClaimResult, run_claim
 
 GRACE_SECONDS = 4 * 60 * 60
+# 与冷却记录的时间上限一致，拒绝误传的毫秒时间戳。
+MAX_DUE_AT = 253402300799
 
 
 class _Job(BaseModel):
@@ -88,7 +90,7 @@ def public_state() -> dict | None:
 
 def reserve(
     *, network: str, address: str, asset: str, bot_account: int | None, below: str | None,
-    group: GroupId = DEFAULT_GROUP,
+    group: GroupId = DEFAULT_GROUP, due_at: int | None = None,
 ) -> dict:
     with faucet._locked():
         previous = _read()
@@ -104,11 +106,21 @@ def reserve(
                 max(faucet._until(faucet._cooldown(network, coin, key)), faucet._shared_until(network, coin))
                 for coin in assets
             )
-            if until <= time.time():
-                raise faucet.FaucetError("所选币种当前没有冷却，无需预约。")
+            # 在账号和冷却核验完成后再比较时间，绝不自动改动用户确认的指定时间。
+            now = time.time()
+            if due_at is None:
+                if until <= now:
+                    raise faucet.FaucetError("所选币种当前没有冷却，无需预约。")
+                due_at = until + 60
+            if type(due_at) is not int or due_at > MAX_DUE_AT:
+                raise faucet.FaucetError("预约时间无效，请重新选择。")
+            if due_at <= now:
+                raise faucet.FaucetError("预约时间必须晚于当前时间。")
+            if until > now and due_at < until + 60:
+                raise faucet.FaucetError("预约时间不能早于所选币种冷却结束后 1 分钟。")
             job = _Job(
                 id=secrets.token_hex(16), network=network, address=address, asset=asset, group=group,
-                botAccount=bot_account, below=below, dueAt=until + 60, accountKey=key,
+                botAccount=bot_account, below=below, dueAt=due_at, accountKey=key,
             )
         except (OSError, ValueError):
             raise faucet.FaucetError("无法核实预约参数、账号或冷却记录。") from None

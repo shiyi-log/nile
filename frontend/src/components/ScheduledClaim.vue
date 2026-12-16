@@ -5,7 +5,7 @@ import { assets, networks, sender, statuses, type FaucetGroup, type ScheduledJob
 import ClaimDetails from './ClaimDetails.vue'
 import ModalPanel from './ModalPanel.vue'
 
-const props = defineProps<{ job: ScheduledJob; group?: FaucetGroup; busy: boolean }>()
+const props = defineProps<{ job: ScheduledJob; group?: FaucetGroup; busy: boolean; readOnly?: boolean }>()
 const emit = defineEmits<{ cancel: [id: string] }>()
 const cancelling = shallowRef<string>()
 const due = computed(() => new Date(props.job.dueAt * 1000))
@@ -28,7 +28,7 @@ function confirmCancel() {
       <h2>
         <LoaderCircle v-if="job.status === 'running'" class="spin"/>
         <CalendarClock v-else/>
-        预约领取
+        {{ readOnly ? '最近一次预约' : '预约领取' }}
       </h2>
       <span class="state" role="status">{{ labels[job.status] }}</span>
     </div>
@@ -40,7 +40,8 @@ function confirmCancel() {
       <span v-if="job.below">余额低于 {{ job.below }} {{ assets[job.asset] }} 时申请</span>
       <code>{{ job.address }}</code>
     </div>
-    <button v-if="job.status === 'pending'" type="button" class="secondary cancel"
+    <a v-if="readOnly" class="link cancel" href="#schedule">查看定时任务</a>
+    <button v-else-if="job.status === 'pending'" type="button" class="secondary cancel"
       :disabled="busy" @click="cancelling = job.id">取消预约</button>
     <p v-if="job.status === 'pending'" class="hint">只执行一次，届时请保持本机服务在线。</p>
     <p v-else-if="job.status === 'running'" class="hint">正在处理本次申请，请保持本机服务在线，避免重复提交。</p>
