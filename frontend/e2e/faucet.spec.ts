@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { ScheduledJob } from '../src/api'
+import type { HistoryEntry, ScheduledJob } from '../src/api'
 
 const addresses = ['T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm', 'TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q']
 const groups = [
@@ -32,17 +32,19 @@ const account = {
 type FaucetOptions = {
   configured?: boolean
   cooldowns?: Record<number, Record<string, { trx: number; usdt: number }>>
+  entries?: HistoryEntry[]
 }
 
 async function openFaucet(
   page: Page,
   outcome: keyof typeof outcomes = 'failed',
-  { configured = false, cooldowns = {} }: FaucetOptions = {},
+  { configured = false, cooldowns = {}, entries = [] }: FaucetOptions = {},
 ) {
   const calls = {
     preview: [] as unknown[],
     check: [] as unknown[], preflight: [] as unknown[], claim: [] as unknown[], cooldown: [] as unknown[],
     schedule: [] as unknown[], cancel: [] as unknown[],
+    clearHistory: [] as unknown[],
     telegram: [] as { action: string; data: unknown }[],
   }
   let loggedIn = false
@@ -75,6 +77,9 @@ async function openFaucet(
     }
     if (url.pathname === '/api/schedule' && request.method() === 'GET') {
       return route.fulfill({ json: { job } })
+    }
+    if (url.pathname === '/api/history' && request.method() === 'GET') {
+      return route.fulfill({ json: { entries } })
     }
     if (request.method() !== 'POST' || request.headers()['x-nile-client'] !== 'web') {
       return route.fulfill({ status: 403, json: { detail: '客户端请求头不正确' } })
@@ -138,9 +143,24 @@ async function openFaucet(
         calls.preflight.push(data)
         return route.fulfill({ json: { message: data.botAccount === null
           ? '独立账号的本地状态为已登录' : '个人账号 #' + data.botAccount + ' 的本地状态为已登录' } })
-      case '/api/claim':
+      case '/api/history/clear':
+        calls.clearHistory.push(data)
+        if (data.confirmed !== true || !Array.isArray(data.ids)) {
+          return route.fulfill({ status: 422, json: { detail: '请确认清空范围' } })
+        }
+        entries = entries.filter(entry => !data.ids.includes(entry.id))
+        return route.fulfill({ json: { entries } })
+      case '/api/claim': {
         calls.claim.push(data)
-        return route.fulfill({ json: { ...outcomes[outcome], status: outcome } })
+        const id = calls.claim.length.toString(16).padStart(32, '0')
+        const result = { ...outcomes[outcome], status: outcome }
+        const { network, address, asset, botAccount, below, group } = data
+        entries.unshift({
+          id, timestamp: Date.now(), source: 'web', transactions: [], result,
+          data: { network, address, asset, botAccount, below, group },
+        })
+        return route.fulfill({ json: { ...result, historyId: id } })
+      }
       default:
         return route.abort()
     }
@@ -457,7 +477,7 @@ test('单币选择同步更新预览和申请，结果显示余额变化', async
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('设置个人账号和余额阈值，确认时核对参数，历史仅在当前会话保留', async ({ page }) => {
+test('设置个人账号和余额阈值，申请记录跨标签页共享，确认后按编号清空', async ({ page }) => {
   const calls = await openFaucet(page)
   await page.getByRole('button', { name: '设置发送账号' }).click()
   const settings = page.getByRole('dialog')
@@ -473,20 +493,64 @@ test('设置个人账号和余额阈值，确认时核对参数，历史仅在�
   await expect(page.getByText(denied)).toBeVisible()
   expect(calls.claim).toEqual([expect.objectContaining({botAccount: 3, below: '12.5', asset: 'usdt'})])
   await navigationLink(page, '操作记录').click()
+  await expect(page.getByText('申请失败', { exact: true })).toHaveCount(1)
   await page.reload()
   await page.getByText('申请失败').click()
   await expect(page.getByText(denied)).toBeVisible()
+  const other = await page.context().newPage()
+  await other.goto('http://127.0.0.1:2250/#history')
+  await expect(other.getByText('申请失败', { exact: true })).toBeVisible()
   await page.getByRole('button', {name: '清空记录'}).click()
+  expect(calls.clearHistory).toHaveLength(0)
   await page.getByRole('button', {name: '确认清空'}).click()
-  await expect(page.getByText(/本次会话还没有申请记录/)).toBeVisible()
+  await expect(page.getByText(/暂无申请记录/)).toBeVisible()
+  expect(calls.clearHistory).toEqual([{ confirmed: true, ids: ['1'.padStart(32, '0')] }])
+  await other.reload()
+  await expect(other.getByText(/暂无申请记录/)).toBeVisible()
+  await other.close()
 })
 
-test('地址簿选择并复制完整指令，手动输入无效地址时禁用发送', async ({ page }) => {
+async function mockClipboard(page: Page) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', {value: {
       writeText: async (text: string) => { document.body.dataset.copied = text },
     }})
   })
+}
+
+test('双币补录直接显示来源、两笔链上到账和可复制的交易哈希', async ({ page }) => {
+  await mockClipboard(page)
+  const timestamp = Date.UTC(2026, 0, 1, 5, 20)
+  const transactions = (['trx', 'usdt'] as const).map((asset, i) => ({
+    asset, txid: (i ? 'cd' : 'ab').repeat(32), amount: '2000', timestamp: timestamp + (i + 1) * 15000,
+  }))
+  const calls = await openFaucet(page, 'failed', { entries: [{
+    id: 'f'.repeat(32), timestamp, source: 'backfill', transactions,
+    data: { network: 'nile', address: addresses[1], asset: 'both', botAccount: null, group: 'en', below: null },
+    result: { code: 0, status: 'increased', lines: [] },
+  }] })
+  await navigationLink(page, '操作记录').click()
+  const main = page.getByRole('main')
+  for (const label of ['命令行', '补录', '链上已确认', addresses[1]]) {
+    await expect(main).toContainText(label)
+  }
+  for (const tx of transactions) {
+    const symbol = tx.asset.toUpperCase()
+    await expect(main.getByText('2,000 ' + symbol)).toBeVisible()
+    await expect(main.locator('time[datetime="' + new Date(tx.timestamp).toISOString() + '"]')).toBeVisible()
+    const link = main.locator('a[href="https://nile.tronscan.org/#/transaction/' + tx.txid + '"]')
+    await expect(link).toBeVisible()
+    await expect(link).toContainText(tx.txid)
+    await main.getByRole('button', { name: '复制 ' + symbol + ' 交易哈希' }).click()
+    await expect(page.locator('body')).toHaveAttribute('data-copied', tx.txid)
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  expect(calls.claim).toHaveLength(0)
+  expect(calls.schedule).toHaveLength(0)
+})
+
+test('地址簿选择并复制完整指令，手动输入无效地址时禁用发送', async ({ page }) => {
+  await mockClipboard(page)
   const calls = await openFaucet(page)
   await page.getByRole('link', {name:'地址簿'}).click()
   await page.getByRole('button', {name: /#002/}).click()

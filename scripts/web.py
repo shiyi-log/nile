@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scripts import testnet_faucet as faucet
-from scripts import scheduled_claim, web_telegram
+from scripts import claim_history, scheduled_claim, web_telegram
 from scripts.faucet_groups import DEFAULT_GROUP, GROUPS, FaucetGroup, GroupId
 from scripts.networks import NETWORK_ENDPOINTS, USDT_CONTRACTS
 from scripts.tron_readonly import (
@@ -134,6 +134,8 @@ async def invalid_request(request: Request, error: RequestValidationError):
         "flow": "请选择有效的登录流程。",
     }
     field = error.errors()[0]["loc"][-1]
+    if request.url.path == "/api/history/clear":
+        return _error(422, "请确认要清空的申请记录。")
     return _error(422, prompts.get(field, "操作参数有误，请检查后重试。"))
 
 
@@ -353,15 +355,48 @@ def cancel(data: CancelJob) -> ScheduleResponse:
         raise HTTPException(409, str(exc)) from None
 
 
+class ClearHistory(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    confirmed: bool
+    ids: list[claim_history.EntryId] = Field(min_length=1, max_length=claim_history.LIMIT)
+
+
+class ClaimResponse(ClaimResult):
+    historyId: claim_history.EntryId | None
+
+
+@app.get("/api/history")
+def history() -> claim_history.History:
+    try:
+        return claim_history.read_history()
+    except (OSError, ValueError):
+        raise HTTPException(500, "无法读取本机申请记录，请检查历史目录。") from None
+
+
+@app.post("/api/history/clear")
+def clear_history(payload: ClearHistory) -> claim_history.History:
+    if not payload.confirmed:
+        raise HTTPException(422, "请确认要清空的申请记录。")
+    try:
+        return claim_history.clear_history(set(payload.ids))
+    except (OSError, ValueError):
+        raise HTTPException(500, "无法清空本机申请记录，请刷新后核对。") from None
+
+
 @app.post("/api/claim")
-def claim(selection: Claim) -> ClaimResult:
+def claim(selection: Claim) -> ClaimResponse:
     if selection.bot_account is None:
         _require_standalone()
     with _claim_operation():
-        return run_claim(
+        started = claim_history.timestamp_ms()
+        result = run_claim(
             network=selection.network, address=selection.address, asset=selection.asset,
             below=selection.below, bot_account=selection.bot_account, group=selection.group,
         )
+        entry_id = claim_history.record(
+            "web", selection.model_dump(by_alias=True, exclude={"confirmed"}), result, timestamp=started,
+        )
+        return ClaimResponse(**result.model_dump(), historyId=entry_id)
 
 
 if DIST.is_dir():

@@ -27,6 +27,20 @@ export interface Result {
   code: 0 | 1 | 3
   lines: string[]
 }
+export interface HistoryTransaction {
+  asset: Coin
+  txid: string
+  amount: string
+  timestamp: number
+}
+export interface HistoryEntry {
+  id: string
+  source: 'web' | 'cli' | 'scheduled' | 'backfill'
+  timestamp: number
+  data: RequestData
+  result: Result
+  transactions: HistoryTransaction[]
+}
 export interface ScheduledJob extends RequestData {
   id: string
   dueAt: number
@@ -105,6 +119,9 @@ export const telegram = {
 
 export const api = {
   state: () => request<State>('state'),
+  history: (signal: AbortSignal) => request<{ entries: HistoryEntry[] }>('history', undefined, signal),
+  clearHistory: (ids: string[]) =>
+    request<{ entries: HistoryEntry[] }>('history/clear', { confirmed: true, ids }),
   schedule: () => request<{ job: ScheduledJob | null }>('schedule'),
   reserve: (data: RequestData, dueAt?: number) =>
     request<{ job: ScheduledJob }>('schedule', { ...data, dueAt, confirmed: true }),
@@ -116,5 +133,6 @@ export const api = {
   check: (data: Pick<RequestData, 'address' | 'network'>, signal: AbortSignal) =>
     request<Balances>('check', data, signal),
   preflight: (data: RequestData) => request<{ message: string }>('preflight', data),
-  claim: (data: RequestData) => request<Result>('claim', { ...data, confirmed: true }),
+  claim: (data: RequestData) =>
+    request<Result & { historyId: string | null }>('claim', { ...data, confirmed: true }),
 }

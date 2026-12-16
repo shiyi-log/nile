@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -90,6 +91,8 @@ def run_claim(
     try:
         result = subprocess.run(
             command, cwd=APP_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            # 网页和预约由父进程记录最终结果，避免子进程再次记为命令行申请。
+            env={**os.environ, "NILE_HISTORY_PARENT": "1"},
             stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=360,
         )
     except subprocess.TimeoutExpired:

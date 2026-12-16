@@ -12,7 +12,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from scripts import testnet_faucet as faucet
+from scripts import claim_history, testnet_faucet as faucet
 from scripts.faucet_groups import DEFAULT_GROUP, GroupId
 from scripts.web_claim import ClaimResult, run_claim
 
@@ -148,10 +148,16 @@ def _unknown() -> ClaimResult:
     )
 
 
-def _finish(job: _Job, result: ClaimResult) -> dict:
+def _finish(job: _Job, result: ClaimResult, *, started: int | None = None) -> dict:
     job.status = "finished"
     job.result = result
-    return _store(job)
+    state = _store(job)
+    # 先保存预约终态，再记入历史。未执行就取消或过期的预约不算申请。
+    claim_history.record(
+        "scheduled", {key: state[key] for key in claim_history.Selection.model_fields},
+        ClaimResult.model_validate(state["result"]), timestamp=started or job.dueAt * 1000, entry_id=job.id,
+    )
+    return state
 
 
 def run_due(job_id: str | None = None) -> dict | None:
@@ -186,6 +192,7 @@ def run_due(job_id: str | None = None) -> dict | None:
             _store(job)
 
         # 只有持执行锁的进程能更改 running，领取和登录占用水龙头锁时仍可写回结果。
+        started = claim_history.timestamp_ms()
         result = _unknown()
         try:
             report = run_claim(
@@ -197,5 +204,5 @@ def run_due(job_id: str | None = None) -> dict | None:
             # 不能从异常推断消息未发出，也不向浏览器透传错误详情。
             pass
         finally:
-            state = _finish(job, result)
+            state = _finish(job, result, started=started)
         return state

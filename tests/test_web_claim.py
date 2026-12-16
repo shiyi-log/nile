@@ -112,6 +112,11 @@ def test_scheduled_claim_local_only_until_due(client, runner, monkeypatch):
     assert state.json()["job"]["result"]["status"] == "skipped"
     assert state.json()["job"]["status"] == "finished"
     assert state.json()["job"]["group"] == "zh1"
+    history = client.get("/api/history")
+    assert key not in history.text
+    entry, = history.json()["entries"]
+    assert (entry["source"], entry["id"], entry["data"]["group"]) == ("scheduled", job["id"], "zh1")
+    assert entry["result"] == state.json()["job"]["result"]
 
 
 def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
@@ -130,7 +135,9 @@ def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
 def test_cli_arguments_and_process_isolation(client, runner, changes):
     payload = {**FORM, "network": "shasta", "asset": "usdt", "below": "0.000001", **changes}
     result = client.post("/api/claim", json=payload)
-    assert result.json() == {"code": 0, "status": "skipped", "lines": [SKIPPED]}
+    report = result.json()
+    assert report.pop("historyId") == client.get("/api/history").json()["entries"][0]["id"]
+    assert report == {"code": 0, "status": "skipped", "lines": [SKIPPED]}
     runner.assert_called_once()
     assert runner.call_args.args[0] == [
         sys.executable, "-IBu", str(web.faucet.APP_DIR / "scripts/testnet_faucet.py"),
@@ -139,6 +146,7 @@ def test_cli_arguments_and_process_isolation(client, runner, changes):
     ]
     kwargs = runner.call_args.kwargs
     assert kwargs["stdin"] == subprocess.DEVNULL
+    assert kwargs["env"]["NILE_HISTORY_PARENT"] == "1"
     assert not kwargs.get("shell")
     assert kwargs["cwd"] == web.faucet.APP_DIR
 
@@ -157,7 +165,9 @@ def test_group_receipts_and_unknown_group_are_filtered(client, runner, group, la
     output = "\n".join([*lines, "TRX 指令已发送至 private-detail，等待余额变化。"])
     runner.return_value = subprocess.CompletedProcess([], 1, output)
     response = client.post("/api/claim", json=FORM | {"group": group})
-    assert response.json() == {"code": 1, "status": "failed", "lines": lines}
+    data = response.json()
+    assert data.pop("historyId")
+    assert data == {"code": 1, "status": "failed", "lines": lines}
 
 
 @pytest.mark.parametrize("exit_code,line,code,status", [
@@ -193,6 +203,7 @@ def test_mute_keeps_other_coin_result(client, runner):
     blocked = "USDT " + web.faucet.GROUP_CHECKS["group_muted"]
     runner.return_value = subprocess.CompletedProcess([], 1, f"{blocked}\nprivate-detail\n{INCREASED}")
     result = client.post("/api/claim", json=FORM).json()
+    assert result.pop("historyId")
     assert result == {"code": 1, "status": "group_muted", "lines": [blocked, INCREASED]}
     runner.assert_called_once()
 

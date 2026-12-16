@@ -1,25 +1,9 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
-import { api, coins, message, type Balances, type Coin, type RequestData, type Result, type ScheduledJob, type State } from './api'
+import { api, coins, message, type Balances, type Coin, type RequestData, type ScheduledJob, type State } from './api'
 
-const historyStorageName = 'nile.operations.v1'
+import { useOperationHistory } from './useOperationHistory'
+
 const defaultGroup = 'en'
-export type Entry = {
-  timestamp: number
-  data: RequestData
-  result: Result
-}
-
-function readHistory(): Entry[] {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(historyStorageName) || '[]')
-    if (Array.isArray(saved)) {
-      // 旧版只支持英文群，不能用表单当前选择来解释历史记录。
-      return saved.filter(item => item?.data && Array.isArray(item?.result?.lines))
-        .map(item => ({ ...item, data: { group: defaultGroup, ...item.data } }))
-    }
-  } catch { /* 浏览器禁用存储时只保留当前页面内的记录。 */ }
-  return []
-}
 
 function usePreview(selection: () => RequestData) {
   const commands = shallowRef<string[]>([])
@@ -93,8 +77,7 @@ export function useFaucet() {
   const groupById = computed(() => new Map(groups.value.map(group => [group.id, group])))
   const preview = usePreview(() => selection.value)
   const balance = useBalance(() => selection.value)
-  const history = shallowRef(readHistory())
-  const latest = shallowRef<Entry>()
+  const { latest, history, historyIssue, loadingHistory, clearingHistory, refreshHistory, clearHistory, record } = useOperationHistory()
   const busy = shallowRef<'preflight' | 'claim' | 'schedule' | ''>('')
   const warning = shallowRef('')
   const confirmation = shallowRef<{
@@ -160,6 +143,7 @@ export function useFaucet() {
   })
   let loading = false
   async function refresh() {
+    void refreshHistory()
     if (loading) return
     loading = true
     try {
@@ -189,11 +173,6 @@ export function useFaucet() {
   function reset() {
     update(initial())
     balance.resetBalance()
-  }
-
-  function save(entries: Entry[]) {
-    history.value = entries
-    try { sessionStorage.setItem(historyStorageName, JSON.stringify(entries)) } catch { /* 隐私模式下保留内存记录。 */ }
   }
 
   async function prepare(reserve = false, time?: number) {
@@ -250,14 +229,12 @@ export function useFaucet() {
     }
     busy.value = 'claim'
     balance.resetBalance()
-    let result: Result
     try {
-      result = await api.claim(pending.data)
+      const { historyId, ...result } = await api.claim(pending.data)
+      record(pending.data, result, historyId)
     } catch (error) {
-      result = { code: 3, status: 'uncertain', lines: [message(error), '请检查群消息和余额，避免重复发送。'] }
+      record(pending.data, { code: 3, status: 'uncertain', lines: [message(error), '请检查群消息和余额，避免重复发送。'] }, null)
     }
-    latest.value = { timestamp: Date.now(), data: pending.data, result }
-    save([latest.value, ...history.value].slice(0, 50))
     accountUntil.value = undefined
     busy.value = ''
     void refresh()
@@ -276,6 +253,6 @@ export function useFaucet() {
     settings, serviceError, addressList, groups, groupById, selection, ...preview, ...balance, warning, usable, canApply, cooldownIssue, busy,
     remaining, cooling, confirmation, latest, history, refresh, reset, update, prepare, submit,
     job, scheduled, now, dueAt, canConfirm, cancelSchedule,
-    clearHistory: () => { save([]); latest.value = undefined },
+    historyIssue, loadingHistory, clearingHistory, refreshHistory, clearHistory,
   }
 }

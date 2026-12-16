@@ -418,6 +418,12 @@ def _balance(client: TronReadonlyClient, args: argparse.Namespace) -> int:
     return client.token_balance(USDT_CONTRACTS[args.network], args.address)
 
 
+def _announce(item: argparse.Namespace, line: str, *, error: bool = False, flush: bool = False) -> None:
+    # 仅收集程序主动输出的申请结果，不截取第三方日志、登录提示或其他线程的输出。
+    item.report_lines.append(line)
+    print(line, file=sys.stderr if error else sys.stdout, flush=flush)
+
+
 def _wait_for_increases(client: TronReadonlyClient, pending: dict[str, tuple[argparse.Namespace, int]]) -> int:
     # 共用一个观察窗口，某个币种未到账不会阻塞另一种的余额回读。
     deadline = time.monotonic() + WAIT_SECONDS
@@ -431,11 +437,11 @@ def _wait_for_increases(client: TronReadonlyClient, pending: dict[str, tuple[arg
                 continue
             observed.add(asset)
             if after > before:
-                print(f"观察到余额增加 {format_base_unit_amount(after - before, 6)} {asset.upper()}，来源未核实。")
+                _announce(item, f"观察到余额增加 {format_base_unit_amount(after - before, 6)} {asset.upper()}，来源未核实。")
                 del pending[asset]
-    for asset in pending:
+    for asset, (item, _) in pending.items():
         reason = "尚未确认余额增加" if asset in observed else "测试网余额回读失败"
-        print(f"{asset.upper()} {reason}，请用 --check 复查余额或查看群回复。", file=sys.stderr)
+        _announce(item, f"{asset.upper()} {reason}，请用 --check 复查余额或查看群回复。", error=True)
     return 3 if pending else 0
 
 
@@ -444,11 +450,11 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
     balances = {item.asset: _balance(client, item) for item in items}
     for item in items:
         amount = format_base_unit_amount(balances[item.asset], 6)
-        print(f"{item.network} 当前余额 {amount} {item.asset.upper()}")
+        _announce(item, f"{item.network} 当前余额 {amount} {item.asset.upper()}")
     if items[0].check:
         return 0
     if items[0].below is not None and balances[items[0].asset] >= items[0].below:
-        print("余额已达到阈值，跳过申请。")
+        _announce(items[0], "余额已达到阈值，跳过申请。")
         return 0
     pending = {}
     status = 0
@@ -464,14 +470,14 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
                     cooldown = _cooldown(item.network, item.asset, account_key)
                     until = _until(cooldown)
                 if until:
-                    print(f"{item.asset.upper()} 仍在冷却，还剩 {max(1, until - int(time.time()))} 秒，本次未发送。")
+                    _announce(item, f"{item.asset.upper()} 仍在冷却，还剩 {max(1, until - int(time.time()))} 秒，本次未发送。")
                     continue
                 if item.bot_account:
                     sent = _bot_request(item, cooldown=cooldown, account_key=account_key)
                 else:
                     sent = asyncio.run(_send(_command(item), cooldown, account_key, GROUPS[item.group]))
             except FaucetError as error:
-                print(f"{item.asset.upper()} {error}", file=sys.stderr)
+                _announce(item, f"{item.asset.upper()} {error}", error=True)
                 status = 1
                 break
             if not sent:
@@ -479,7 +485,7 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
                 break
             # 有发送回执后，从回执时刻算 24 小时。结果不明时保留含超时余量的预留记录。
             _defer(cooldown, COOLDOWN)
-            print(f"{item.asset.upper()} 指令已发送至 {GROUPS[item.group].label}，等待余额变化。", flush=True)
+            _announce(item, f"{item.asset.upper()} 指令已发送至 {GROUPS[item.group].label}，等待余额变化。", flush=True)
             pending[item.asset] = (item, balances[item.asset])
     if pending:
         observed = _wait_for_increases(client, pending)
@@ -487,8 +493,7 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
     return status
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parse(argv)
+def _execute(args: argparse.Namespace) -> int:
     try:
         if args.login:
             with _locked():
@@ -508,12 +513,32 @@ def main(argv: list[str] | None = None) -> int:
         with closing(TronReadonlyClient(NETWORK_ENDPOINTS[args.network], timeout=8)) as client:
             return _run(items, client)
     except FaucetError as error:
-        print(error, file=sys.stderr)
+        _announce(args, str(error), error=True)
     except TronReadonlyError:
-        print("无法读取测试网余额，本次未发送。请检查节点连接。", file=sys.stderr)
+        _announce(args, "无法读取测试网余额，本次未发送。请检查节点连接。", error=True)
     except Exception as error:
         print(f"操作异常（{type(error).__name__}），请核实状态后再操作。", file=sys.stderr)
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse(argv)
+    args.report_lines = []
+    if not args.claim or os.environ.get("NILE_HISTORY_PARENT") == "1":
+        return _execute(args)
+
+    from scripts import claim_history
+    from scripts.web_claim import _report
+
+    started = claim_history.timestamp_ms()
+    code = _execute(args)
+    data = {
+        "network": args.network, "address": args.address, "asset": args.asset, "group": args.group,
+        "botAccount": args.bot_account,
+        "below": format_base_unit_amount(args.below, 6) if args.below is not None else None,
+    }
+    claim_history.record("cli", data, _report(code, "\n".join(args.report_lines)), timestamp=started)
+    return code
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ import ScheduleSettings from './components/ScheduleSettings.vue'
 const {
   selection, busy, serviceError, refresh, reset, settings, addressList, groups, groupById, update, prepare, submit,
   confirmation, cooling, remaining, commands, issue, usable, canApply, cooldownIssue, warning, check, balanceIssue,
-  amounts, checking, latest, history, clearHistory,
+  amounts, checking, latest, history, clearHistory, refreshHistory, historyIssue, loadingHistory, clearingHistory,
   job, scheduled, now, dueAt, canConfirm, cancelSchedule,
 } = useFaucet()
 
@@ -28,7 +28,7 @@ const tabs = [
   { id: 'faucet', name: '水龙头', icon: Droplets, title: '测试币水龙头', note: '为 TRON 测试网地址领取 TRX 和 USDT' },
   { id: 'addresses', name: '地址簿', icon: BookUser, title: '地址簿', note: '选择一个公开地址，返回水龙头继续操作' },
   { id: 'schedule', name: '定时任务', icon: CalendarClock, title: '定时任务', note: '指定领取时间，确认后只执行一次' },
-  { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '最近一次预约和当前标签页的申请记录' },
+  { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '查看本机的申请结果和最近一次预约' },
 ]
 const current = () => tabs.find(tab => '#' + tab.id === location.hash) ?? tabs[0]
 const tab = shallowRef(current())
@@ -128,6 +128,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
           <strong :class="latest.result.status">{{ statuses[latest.result.status] }}</strong>
           <span> · {{ sender(latest.data.botAccount) }} · {{ groupById.get(latest.data.group)?.name }}</span>
           <ClaimDetails :result="latest.result" :group="groupById.get(latest.data.group)"/>
+          <p v-if="latest.source === 'session'">本机保存结果未确认，已在当前标签页保留记录。</p>
         </div>
         <footer class="between">
           <span class="hint"><ShieldCheck :size="16"/>测试币仅用于开发测试，无实际价值</span>
@@ -142,7 +143,8 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       </template>
       <template v-else>
         <ScheduledClaim v-if="job" :job="job" :group="groupById.get(job.group)" :busy="!!busy" read-only/>
-        <OperationHistory :entries="history" :group-by-id="groupById" @clear="clearHistory"/>
+        <OperationHistory :entries="history" :group-by-id="groupById" :issue="historyIssue"
+          :loading="loadingHistory" :clearing="clearingHistory" @clear="clearHistory" @refresh="refreshHistory"/>
       </template>
     </div>
   </main>
