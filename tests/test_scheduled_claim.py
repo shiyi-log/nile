@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from scripts import scheduled_claim, testnet_faucet as faucet
-from scripts.web_claim import ClaimResult
+from scripts.web_claim import ClaimResult, run_claim
 
 NOW = 1_800_000_000
 KEY = "a" * 64
@@ -25,6 +25,9 @@ def clock(monkeypatch, tmp_path):
     monkeypatch.setattr(faucet, "STATE_DIR", tmp_path / "state")
     faucet.STATE_DIR.mkdir(mode=0o700)
     monkeypatch.setattr(faucet, "_account_key", Mock(return_value=KEY))
+    from scripts import telegram_accounts
+    monkeypatch.setattr(telegram_accounts, "require_address", Mock())
+    monkeypatch.setattr(telegram_accounts, "require_address_for_identity", Mock())
     monkeypatch.setattr(scheduled_claim, "run_claim", Mock(return_value=SKIPPED))
     blocked = Mock(side_effect=AssertionError("不允许启动真实命令或连接网络"))
     monkeypatch.setattr("subprocess.run", blocked)
@@ -50,6 +53,46 @@ def test_needs_a_current_cooldown_on_selected_asset(clock):
     assert scheduled_claim.public_state() is None
     assert scheduled_claim.reserve(**FORM)["dueAt"] == NOW + 1060
     scheduled_claim.run_claim.assert_not_called()
+
+
+def test_selected_standalone_account_is_bound_and_restored_for_one_time_job(clock, monkeypatch):
+    from scripts import telegram_accounts
+    verify = Mock()
+    monkeypatch.setattr(telegram_accounts, "require_address", verify)
+    job = reserve(account_id=4, bot_account=None, due_at=NOW + 360)
+    assert job["accountId"] == 4 and job["botAccount"] is None
+    verify.assert_called_once_with(4, FORM["address"])
+    clock.return_value = NOW + 360
+    scheduled_claim.run_due(job["id"])
+    scheduled_claim.run_claim.assert_called_once_with(
+        **(FORM | {"bot_account": None}), group="en", expected_account_key=KEY, account_id=4,
+    )
+
+
+def test_claim_subprocess_keeps_selected_independent_account(monkeypatch):
+    import subprocess
+    from scripts import web_claim
+
+    invoke = Mock(return_value=subprocess.CompletedProcess([], 0, "余额已达到阈值，跳过申请。"))
+    monkeypatch.setattr(web_claim.subprocess, "run", invoke)
+    result = run_claim(
+        network="nile", address=FORM["address"], asset="trx", below="1", bot_account=None,
+        group="en", expected_account_key=KEY, account_id=4,
+    )
+    command = invoke.call_args.args[0]
+    assert command[command.index("--account-id") + 1] == "4"
+    assert command[command.index("--expected-account-key") + 1] == KEY
+    assert "--bot-account" not in command
+    assert result.status == "skipped"
+
+
+@pytest.mark.parametrize("form", [
+    {"bot_account": 7, "account_id": 2},
+])
+def test_reservation_rejects_ambiguous_account_selection(clock, form):
+    with pytest.raises(faucet.FaucetError):
+        reserve(**form)
+    assert scheduled_claim.public_state() is None
 
 
 def test_custom_time_without_cooldown_runs_once_for_bound_account(clock):

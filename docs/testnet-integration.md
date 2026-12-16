@@ -47,10 +47,10 @@ ADDR="$("$PY" -IB "$NILE_DIR/examples/nile_wallet.py" "$WALLET_NO")" &&
 "$FAUCET" --network nile --address "$ADDR" --asset both --check
 ```
 
-**再选发送账号。** 钱包编号决定收款地址，Telegram 个人账号决定谁在群里发消息，两者相互独立。
+**再选发送账号。** 单 Telegram 账号时，钱包编号决定收款地址，账号决定谁在群里发消息。多独立账号模式下，每个账号必须绑定固定收款地址，网页选择账号时会同步切换地址；后端在预检、预约和发送前都会验证绑定。
 
 - 复用本机 `$HOME/Documents/bot` 时，`--bot-account 1` 指 Bot 后台个人账号记录 1。需要该项目自己的虚拟环境、`request_testnet_tokens` 命令及联网配置 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。下方预检只检查本地记录，不能证明能在群里发言。
-- 使用水龙头独立账号时，在交互终端单独执行 `"$FAUCET" --login` 完成登录。后续省略 `--bot-account`。不带账号参数的预览不检查登录。登录和冷却记录在 `~/.config/heyue-testnet-faucet/`，与钱包口令分开管理。
+- 可从网页的「Telegram 账号」页面添加多个独立账号，分别绑定公开地址。命令行新增账号用 `"$FAUCET" --login --address "$ADDR"`，登录后绑定该地址；以 `--login --account-id ID` 重新登录指定账号时必须使用原 Telegram 身份。使用 `--account-id ID` 做预检或申请，省略时默认为 #1。重新登录、改绑地址都不重置该身份的冷却。独立会话与冷却保存在 `~/.config/heyue-testnet-faucet/`。
 
 ```bash
 # 示例用个人账号记录 1，为钱包 002 预检单币申请，不发送。

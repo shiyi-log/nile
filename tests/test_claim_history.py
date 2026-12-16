@@ -50,7 +50,7 @@ def test_cli_preview_check_and_child_do_not_duplicate_history(client, monkeypatc
     assert len(entries) == 1
     row, = entries
     assert row["source"] == "cli" and row["result"]["status"] == "skipped"
-    assert row["data"] == DATA | {"asset": "trx", "below": "10.5"}
+    assert row["data"] == DATA | {"asset": "trx", "below": "10.5", "accountId": 1}
 
 
 def test_backfill_persists_one_row_with_two_receipts(client):

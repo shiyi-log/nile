@@ -32,8 +32,12 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(1_800_000_000_000)
   Object.assign(cool, { trx: 0, usdt: 0 })
+  const accounts = [{
+    id: 1, label: '测试账号', address: addresses[0],
+    cooldowns: { nile: { trx: 0, usdt: 0 }, shasta: { trx: 0, usdt: 0 } },
+  }]
   vi.spyOn(api, 'state').mockResolvedValue({
-    addresses, standalone: false,
+    addresses, standalone: true, accounts,
     groups: [
       { id: 'en', name: '英文群', url: 'https://example.com/en' },
       { id: 'zh1', name: '中文 1 群', url: 'https://example.com/zh1' },
@@ -64,6 +68,7 @@ it('Docker 构建在首次加载和重置时均使用独立账号', async () => 
   vi.stubEnv('VITE_DEFAULT_ACCOUNT', 'standalone')
   const page = await open()
   expect(page.selection.value.botAccount).toBeNull()
+  expect(page.selection.value.accountId).toBe(1)
   expect(api.cooldown).toHaveBeenCalledWith(expect.objectContaining({ botAccount: null }), expect.anything())
   page.update({ botAccount: 2 })
   page.reset()
@@ -112,9 +117,10 @@ it('更改配置使旧确认失效，新确认锁定参数且只允许提交一�
   expect(api.claim).not.toHaveBeenCalled()
   await Promise.all([page.prepare(), page.prepare()])
   expect(api.preflight).toHaveBeenCalledTimes(2)
-  expect(page.confirmation.value?.data).toEqual(selected)
+  const selectedWithAccount = { ...selected, accountId: null }
+  expect(page.confirmation.value?.data).toEqual(selectedWithAccount)
   await Promise.all([page.submit(), page.submit()])
-  expect(api.claim).toHaveBeenCalledExactlyOnceWith(selected)
+  expect(api.claim).toHaveBeenCalledExactlyOnceWith(selectedWithAccount)
 })
 
 it('切换领取群组使确认失效，保留余额和原有冷却', async () => {

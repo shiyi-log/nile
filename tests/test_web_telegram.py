@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from telethon import errors
 
 from scripts import telegram_account_login as login
-from scripts import web, web_telegram
+from scripts import telegram_accounts, web, web_telegram
 from scripts.telegram_secrets import TelegramSecretBox
 
 ORIGIN = "http://127.0.0.1:2890"
@@ -18,6 +18,10 @@ START = {"phone": "+12025550123", "replace": False}
 CODE = "90372"
 PASSWORD = "fixture-password"
 SIGNED_IN = {"session_string": "fixture-session", "user": SimpleNamespace(id=501, bot=False)}
+SECOND = {"session_string": "fixture-second", "user": SimpleNamespace(id=502, bot=False)}
+ADDRESS = "T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm"
+OTHER = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
+BIND = {"accountId": 1, "address": ADDRESS, "label": "主账号", "confirmed": True}
 
 
 @pytest.fixture
@@ -76,12 +80,12 @@ def test_save_settings_and_sign_in(client):
     login.sign_in_password.assert_not_awaited()
 
     state = web.faucet.STATE_DIR
-    for path in (state / "telegram-api.enc", state / "telegram.enc", state / "telegram.key"):
+    for path in (state / "telegram-api.enc", state / "telegram.enc", state / "telegram-accounts.enc", state / "telegram.key"):
         assert path.stat().st_mode & 0o777 == 0o600
         assert_private(path.read_text())
-    profile = state / "telegram.enc"
+    profile = state / "telegram-accounts.enc"
     box = TelegramSecretBox(state / "telegram.key", profile)
-    assert json.loads(box.decrypt(profile.read_text())) == [int(API["apiId"]), API["apiHash"], 501, "fixture-session"]
+    assert json.loads(box.decrypt(profile.read_text()))["accounts"][0]["user_id"] == 501
 
 
 def test_reuse_cli_settings_and_preserve_old_profile_until_password_accepted(client):
@@ -98,12 +102,98 @@ def test_reuse_cli_settings_and_preserve_old_profile_until_password_accepted(cli
     login.sign_in_code.return_value = {"requires_password": True, "user": None, "session_string": "fixture-2fa"}
     assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "password"}
     post(client, "verify", {"flow": flow, "code": CODE}, 409)
-    login.sign_in_password.side_effect = [errors.PasswordHashInvalidError(request=None), SIGNED_IN]
+    login.sign_in_password.side_effect = [errors.PasswordHashInvalidError(request=None), SECOND]
     payload = {"flow": flow, "password": PASSWORD}
     post(client, "password", payload, 422)
     assert profile.read_text() == old
     assert post(client, "password", payload) == {"step": "done"}
-    assert json.loads(box.decrypt(profile.read_text()))[2:] == [501, "fixture-session"]
+    assert json.loads(box.decrypt(profile.read_text()))[2:] == [502, "fixture-second"]
+
+
+@pytest.fixture
+def first_account(client, monkeypatch):
+    post(client, "settings", API)
+    flow = post(client, "start", START | {"address": ADDRESS, "label": "主账号"})["flow"]
+    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "done", "accountId": 1}
+    # 只推进模拟登录时钟。切换账号也要遵守已设置的验证码发送间隔。
+    monkeypatch.setattr(web_telegram, "monotonic", Mock(return_value=web_telegram.session.next_start + 1))
+    return telegram_accounts.profile(1)
+
+
+def test_add_second_account_with_two_factor_keeps_first_login(client, first_account):
+    data = START | {"phone": "+12025550124", "address": OTHER, "label": "备用"}
+    flow = post(client, "start", data)["flow"]
+    login.sign_in_code.return_value = {"requires_password": True, "user": None, "session_string": "fixture-2fa"}
+    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "password"}
+    payload = {"flow": flow, "password": PASSWORD}
+    login.sign_in_password.side_effect = [errors.PasswordHashInvalidError(request=None), SECOND]
+    post(client, "password", payload, 422)
+    assert telegram_accounts.list_accounts() == [{"id": 1, "address": ADDRESS, "label": "主账号"}]
+    assert post(client, "password", payload) == {"step": "done", "accountId": 2}
+    assert telegram_accounts.profile(1) == first_account
+    assert telegram_accounts.profile(2)[2:] == (502, "fixture-second")
+    assert telegram_accounts.list_accounts() == [
+        {"id": 1, "address": ADDRESS, "label": "主账号"},
+        {"id": 2, "address": OTHER, "label": "备用"},
+    ]
+    post(client, "password", payload, 410)
+    post(client, "start", data, 429)
+    assert login.send_code.await_count == 2
+
+
+def test_duplicate_identity_cannot_get_second_account_or_change_binding(client, first_account):
+    flow = post(client, "start", START | {"address": OTHER, "label": "另一个名称"})["flow"]
+    login.sign_in_code.return_value = {**SIGNED_IN, "session_string": "fixture-duplicate"}
+    post(client, "verify", {"flow": flow, "code": CODE}, 409)
+    assert telegram_accounts.profile(1) == first_account
+    assert telegram_accounts.list_accounts() == [{"id": 1, "address": ADDRESS, "label": "主账号"}]
+
+
+@pytest.mark.parametrize("target", [{"accountId": 1, "address": ADDRESS, "label": "主账号"}, {}])
+def test_relogin_rejects_other_identity_even_for_legacy_request(client, first_account, target):
+    flow = post(client, "start", START | target | {"replace": True})["flow"]
+    login.sign_in_code.return_value = SECOND
+    post(client, "verify", {"flow": flow, "code": CODE}, 409)
+    assert telegram_accounts.profile(1) == first_account
+    assert telegram_accounts.list_accounts() == [{"id": 1, "address": ADDRESS, "label": "主账号"}]
+    post(client, "verify", {"flow": flow, "code": CODE}, 410)
+
+
+def test_relogin_same_identity_preserves_address_and_locks_binding(client, first_account):
+    data = START | {"accountId": 1, "address": ADDRESS, "label": "主账号", "replace": True}
+    flow = post(client, "start", data)["flow"]
+    post(client, "bind", BIND | {"address": OTHER}, 409)
+    login.sign_in_code.return_value = {**SIGNED_IN, "session_string": "fixture-renewed"}
+    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "done", "accountId": 1}
+    assert telegram_accounts.profile(1)[2:] == (501, "fixture-renewed")
+    assert telegram_accounts.list_accounts() == [{"id": 1, "address": ADDRESS, "label": "主账号"}]
+
+
+def test_bind_legacy_account_then_rebind_with_confirmation(client):
+    flow = start(client)
+    post(client, "verify", {"flow": flow, "code": CODE})
+    assert telegram_accounts.list_accounts()[0]["address"] is None
+    original = telegram_accounts.profile(1)
+    assert post(client, "bind", BIND) == {"id": 1, "address": ADDRESS, "label": "主账号"}
+    post(client, "bind", BIND | {"address": OTHER, "confirmed": False}, 422)
+    assert telegram_accounts.list_accounts()[0]["address"] == ADDRESS
+    assert post(client, "bind", BIND | {"address": OTHER})["address"] == OTHER
+    assert telegram_accounts.profile(1) == original
+
+
+@pytest.mark.parametrize("patch", [
+    {"accountId": True}, {"accountId": 0}, {"confirmed": 1}, {"address": ADDRESS[:-1] + "n"},
+    {"address": "private-detail"}, {"label": "名" * 33}, {"unknown": "private-detail"},
+])
+def test_bind_rejects_invalid_parameters(client, patch):
+    post(client, "bind", BIND | patch, 422)
+    login.send_code.assert_not_awaited()
+
+
+def test_invalid_address_rejected_before_sending_code(client):
+    post(client, "settings", API)
+    post(client, "start", START | {"address": "private-detail"}, 422)
+    login.send_code.assert_not_awaited()
 
 
 @pytest.mark.parametrize("endpoint,payload", [

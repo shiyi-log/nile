@@ -2,9 +2,9 @@
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   ArrowUpRight, BookUser, CalendarClock, CircleHelp, Droplets, History, Info, LoaderCircle,
-  KeyRound, LogIn, Moon, Send, ShieldCheck, Sun,
+  KeyRound, LogIn, Menu, Moon, Send, ShieldCheck, Sun, X,
 } from 'lucide-vue-next'
-import { assets, claimLabels, commandCoin, networks, sender, statuses, type AccountPanel } from './api'
+import { assets, claimLabels, commandCoin, networks, sender, statuses, type AccountPanel, type TelegramAccount } from './api'
 import { useFaucet } from './useFaucet'
 import FaucetForm from './components/FaucetForm.vue'
 import AccountOverview from './components/AccountOverview.vue'
@@ -16,6 +16,7 @@ import ModalPanel from './components/ModalPanel.vue'
 import TelegramPanel from './components/TelegramPanel.vue'
 import ScheduledClaim from './components/ScheduledClaim.vue'
 import ScheduleSettings from './components/ScheduleSettings.vue'
+import TelegramAccounts from './components/TelegramAccounts.vue'
 
 const {
   selection, busy, serviceError, refresh, reset, settings, addressList, groups, groupById, update, prepare, submit,
@@ -29,12 +30,16 @@ const tabs = [
   { id: 'addresses', name: '地址簿', icon: BookUser, title: '地址簿', note: '选择一个公开地址，返回水龙头继续操作' },
   { id: 'schedule', name: '定时任务', icon: CalendarClock, title: '定时任务', note: '指定领取时间，确认后只执行一次' },
   { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '查看本机的申请结果和最近一次预约' },
+  { id: 'accounts', name: 'Telegram 账号', icon: Send, title: 'Telegram 账号', note: '固定每个账号的领币地址和独立冷却时间' },
 ]
 const current = () => tabs.find(tab => '#' + tab.id === location.hash) ?? tabs[0]
 const tab = shallowRef(current())
 const scheduling = computed(() => tab.value.id === 'schedule')
+const managingAccounts = computed(() => tab.value.id === 'accounts')
+const sidebarOpen = shallowRef(false)
 function navigate() {
   tab.value = current()
+  sidebarOpen.value = false
   if (scheduling.value || tab.value.id === 'history') void refresh()
   window.scrollTo(0, 0)
 }
@@ -48,10 +53,40 @@ function selectAddress(address: string) {
 
 const help = shallowRef(false)
 const accountPanel = shallowRef<AccountPanel>()
-function useStandalone() {
-  update({ botAccount: null })
+const accountToLogin = shallowRef<TelegramAccount>()
+const chosenAccount = computed(() => settings.value?.accounts.find(account =>
+  selection.value.botAccount === null && account.id === selection.value.accountId))
+function addTelegramAccount() {
+  accountToLogin.value = undefined
+  accountPanel.value = 'login'
+}
+function reloginTelegramAccount(id: number) {
+  accountToLogin.value = settings.value?.accounts.find(account => account.id === id)
+  accountPanel.value = 'login'
+}
+function selectTelegramAccount(id: number) {
+  const account = settings.value?.accounts.find(item => item.id === id)
+  if (!account?.address) return
+  update({ botAccount: null, accountId: id, address: account.address })
+  location.hash = 'faucet'
+}
+async function useTelegramAccount(id: number) {
   accountPanel.value = undefined
-  if (!scheduling.value) location.hash = 'faucet'
+  await refresh()
+  selectTelegramAccount(id)
+}
+function openTelegramSettings() {
+  accountToLogin.value = undefined
+  accountPanel.value = 'settings'
+}
+function openAccountManager() {
+  accountPanel.value = undefined
+  location.hash = 'accounts'
+}
+function senderLabel(accountId: number | null | undefined, botAccount: number | null) {
+  return botAccount === null
+    ? sender(null, accountId, settings.value?.accounts.find(item => item.id === accountId)?.label)
+    : sender(botAccount)
 }
 const resultPanel = useTemplateRef('resultPanel')
 watch(latest, () => resultPanel.value?.scrollIntoView({ block: 'nearest' }), { flush: 'post' })
@@ -67,29 +102,40 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
 </script>
 
 <template>
-  <header>
-    <div class="shell header-inner">
-      <a class="brand" href="#faucet"><img src="/drop.svg" alt="" width="36" height="40"/>Nile Faucet</a>
+  <div class="app-frame">
+    <button v-if="sidebarOpen" class="sidebar-scrim" aria-label="关闭侧边栏" @click="sidebarOpen = false"/>
+    <aside id="app-sidebar" class="sidebar" :class="{ open: sidebarOpen }">
+      <a class="brand" href="#faucet"><img src="/drop.svg" alt="" width="37" height="42"/>Nile Faucet</a>
+      <p class="sidebar-caption">TRON 测试网工具</p>
       <nav aria-label="主导航">
         <a v-for="item in tabs" :key="item.id" :href="'#' + item.id" :aria-current="item.id === tab.id ? 'page' : undefined">
-          <component :is="item.icon" :size="18"/>{{ item.name }}
+          <component :is="item.icon" :size="19"/><span>{{ item.name }}</span>
         </a>
       </nav>
-      <div class="actions tools">
-        <button class="account-tool" aria-label="账号登录" title="账号登录" type="button" :disabled="!!busy" @click="accountPanel = 'login'"><LogIn :size="18"/><span>账号登录</span></button>
-        <button class="account-tool" aria-label="API 设置" title="API 设置" type="button" :disabled="!!busy" @click="accountPanel = 'settings'"><KeyRound :size="18"/><span>API 设置</span></button>
-        <span class="online" :class="{offline: serviceError || !settings}">
-          <i/>{{ serviceError ? '本地服务离线' : settings ? '本地服务在线' : '连接中' }}
-        </span>
-        <button type="button" class="icon-button" aria-label="使用说明" title="使用说明" @click="help = true"><CircleHelp :size="20"/></button>
-        <button type="button" class="icon-button" :aria-label="dark ? '切换浅色模式' : '切换深色模式'" @click="dark = !dark">
-          <Sun v-if="dark" :size="20"/><Moon v-else :size="20"/>
-        </button>
+      <div class="sidebar-bottom">
+        <div class="sidebar-account">
+          <span class="online" :class="{offline: serviceError || !settings}">
+            <i/>{{ serviceError ? '本地服务离线' : settings ? '本地服务在线' : '连接中' }}
+          </span>
+          <strong>{{ chosenAccount?.label || sender(selection.botAccount, selection.accountId) }}</strong>
+          <code v-if="chosenAccount?.address">{{ chosenAccount.address }}</code>
+        </div>
+        <button class="sidebar-action" type="button" :disabled="!!busy" @click="addTelegramAccount"><LogIn :size="17"/>账号登录</button>
+        <button class="sidebar-action" type="button" :disabled="!!busy" @click="openTelegramSettings"><KeyRound :size="17"/>API 设置</button>
+        <button class="sidebar-action" type="button" @click="help = true"><CircleHelp :size="17"/>使用说明</button>
+        <button class="sidebar-action" type="button" @click="dark = !dark"><Sun v-if="dark" :size="17"/><Moon v-else :size="17"/>{{ dark ? '切换浅色模式' : '切换深色模式' }}</button>
       </div>
-    </div>
-  </header>
-
-  <main>
+    </aside>
+    <div class="main-column">
+      <header class="topbar">
+        <button type="button" class="icon-button mobile-menu" aria-label="打开侧边栏" aria-controls="app-sidebar"
+          :aria-expanded="sidebarOpen" @click="sidebarOpen = !sidebarOpen">
+          <X v-if="sidebarOpen" :size="22"/><Menu v-else :size="22"/>
+        </button>
+        <a class="mobile-brand" href="#faucet"><img src="/drop.svg" alt="" width="29" height="32"/>Nile Faucet</a>
+        <span class="page-context">{{ tab.title }}</span>
+      </header>
+      <main class="shell">
     <WaterArtwork/>
     <div class="shell content">
       <div class="title">
@@ -113,10 +159,10 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
           :busy="!!busy" @cancel="cancelSchedule"/>
         <div v-if="scheduling && scheduled && warning" class="notice error" role="alert">{{ warning }}</div>
         <div v-if="!scheduling || !scheduled" class="workspace">
-          <FaucetForm :model="selection" :groups="groups" :addresses="addressList" :enabled="canApply" :busy="busy"
+          <FaucetForm :model="selection" :groups="groups" :addresses="addressList" :accounts="settings?.accounts ?? []" :enabled="canApply" :busy="busy"
             :schedule-only="scheduling"
-            :cooling="cooling" :can-reserve="!!dueAt" :standalone="!!settings?.standalone" :issue="issue || cooldownIssue || warning"
-            @update="update" @reset="reset" @prepare="prepare()" @reserve="prepare(true)" @login="accountPanel = 'login'"/>
+            :cooling="cooling" :can-reserve="!!dueAt" :standalone="!!settings?.accounts.length" :issue="issue || cooldownIssue || warning"
+            @update="update" @reset="reset" @prepare="prepare()" @reserve="prepare(true)" @login="openAccountManager"/>
           <ScheduleSettings v-if="scheduling" :now="now" :earliest="dueAt" :enabled="canApply" :busy="!!busy"
             :issue="issue || cooldownIssue || warning" @prepare="prepare(true, $event)"/>
           <div v-else class="overview">
@@ -126,7 +172,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         </div>
         <div v-if="latest && !scheduling" ref="resultPanel" role="status" class="panel result">
           <strong :class="latest.result.status">{{ statuses[latest.result.status] }}</strong>
-          <span> · {{ sender(latest.data.botAccount) }} · {{ groupById.get(latest.data.group)?.name }}</span>
+          <span> · {{ senderLabel(latest.data.accountId, latest.data.botAccount) }} · {{ groupById.get(latest.data.group)?.name }}</span>
           <ClaimDetails :result="latest.result" :group="groupById.get(latest.data.group)"/>
           <p v-if="latest.source === 'session'">本机保存结果未确认，已在当前标签页保留记录。</p>
         </div>
@@ -141,21 +187,25 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <template v-else-if="tab.id === 'addresses'">
         <AddressBook :addresses="addressList" :current="selection.address" @select="selectAddress"/>
       </template>
-      <template v-else>
+      <template v-else-if="tab.id === 'history'">
         <ScheduledClaim v-if="job" :job="job" :group="groupById.get(job.group)" :busy="!!busy" read-only/>
         <OperationHistory :entries="history" :group-by-id="groupById" :issue="historyIssue"
           :loading="loadingHistory" :clearing="clearingHistory" @clear="clearHistory" @refresh="refreshHistory"/>
       </template>
+      <TelegramAccounts v-else :accounts="settings?.accounts ?? []" :addresses="addressList"
+        :selected="selection.botAccount === null ? selection.accountId : null" :now="now" :network="selection.network"
+        :busy="!!busy" @add="addTelegramAccount" @settings="openTelegramSettings"
+        @login="reloginTelegramAccount" @select="selectTelegramAccount" @changed="refresh"/>
     </div>
   </main>
 
-  <TelegramPanel v-if="accountPanel" :initial="accountPanel" @close="accountPanel = undefined"
-    @logged-in="refresh" @use-account="useStandalone"/>
+  <TelegramPanel v-if="accountPanel" :initial="accountPanel" :addresses="addressList" :account="accountToLogin"
+    @close="accountPanel = undefined" @logged-in="refresh" @use-account="useTelegramAccount"/>
   <ModalPanel v-if="confirmation" :title="confirmation.dueAt ? '确认定时任务' : '确认发送领取指令'" @close="confirmation = undefined">
     <p class="confirm-note"><Info :size="18"/>请确认发送账号已加入所选群组并设置了 Telegram 用户名。发送后，群成员能看到你的个人账号和接收地址。</p>
     <dl>
       <dt>测试网络</dt><dd>{{ networks[confirmation.data.network] }}</dd>
-      <dt>发送账号</dt><dd>{{ sender(confirmation.data.botAccount) }}</dd>
+      <dt>发送账号</dt><dd>{{ senderLabel(confirmation.data.accountId, confirmation.data.botAccount) }}</dd>
       <dt>目标群组</dt><dd>{{ groupById.get(confirmation.data.group)?.name }}</dd>
       <dt>领取方式</dt><dd>{{ claimLabels[confirmation.data.asset] }}</dd>
       <template v-if="confirmation.dueAt">
@@ -194,27 +244,42 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
     <h3>冷却与结果</h3>
     <p>同一 Telegram 账号在每个网络中，每种币 24 小时可领取一次。更换群组或接收地址不会重置冷却。双币领取会跳过冷却中的币种。手动在群内领取的记录不会自动同步，「可申请」仅代表本机没有冷却记录。实际额度以 TronFAQ 回复为准。</p>
   </ModalPanel>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-header { background: var(--surface); border-bottom: 1px solid var(--line); }
-.header-inner { display: flex; align-items: center; height: 76px; gap: clamp(18px, 2.5vw, 34px); white-space: nowrap; }
-.brand { color: var(--ink); display: flex; align-items: center; font-size: 23px; font-weight: 760; gap: 9px; letter-spacing: -.8px; }
-nav { height: 100%; display: flex; align-items: stretch; gap: clamp(14px, 1.5vw, 24px); }
-nav a,.account-tool { color: var(--muted); display: flex; gap: 7px; align-items: center; font-size: 15px; font-weight: 550; position: relative; padding: 0 3px; }
-.account-tool { font-size: 14px; min-height: 36px; }
-nav a[aria-current],nav a:hover,.account-tool:hover,footer a:hover { color: var(--blue); }
-nav a[aria-current]::after { content: ''; background: currentColor; height: 3px; border-radius: 3px; position: absolute; inset: auto 0 -1px; }
-.tools { margin-left: auto; gap: 9px; }
-.online { display: inline-flex; align-items: center; gap: 9px; margin-left: 10px; color: var(--muted); font-size: 13px; }
-.online::after { content: ''; height: 20px; width: 1px; background: var(--border); margin: 0 6px 0 13px; }
-.online i { background: #12b87e; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 4px #0fc98417; }
+.app-frame { min-height: 100vh; }
+.sidebar {
+  position: fixed; inset: 0 auto 0 0; z-index: 30; width: 246px; padding: 23px 16px 17px;
+  display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--line);
+}
+.brand { color: var(--ink); display: flex; align-items: center; gap: 9px; padding: 1px 10px; font-size: 22px; font-weight: 760; letter-spacing: -.7px; }
+.sidebar-caption { margin: 25px 13px 11px; color: var(--muted); font-size: 12px; }
+.sidebar nav { display: grid; gap: 5px; }
+.sidebar nav a,.sidebar-action { display: flex; align-items: center; gap: 12px; min-height: 44px; border-radius: 9px; padding: 0 12px; color: var(--label); font-size: 14px; font-weight: 540; transition: background-color .15s,color .15s; }
+.sidebar nav a:hover,.sidebar-action:hover { color: var(--blue); background: var(--subtle); }
+.sidebar nav a[aria-current="page"] { color: var(--blue); background: var(--tint); font-weight: 640; }
+.sidebar nav svg { flex-shrink: 0; }
+.sidebar-bottom { margin-top: auto; display: grid; gap: 3px; }
+.sidebar-account { padding: 12px; border-radius: 10px; background: var(--subtle); display: grid; gap: 8px; min-width: 0; }
+.online { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.online i { width: 7px; height: 7px; background: #12b87e; border-radius: 50%; box-shadow: 0 0 0 4px #0fc98417; }
 .offline i { background: #d79c40; box-shadow: none; }
+.sidebar-account strong { font-size: 14px; overflow-wrap: anywhere; }
+.sidebar-account code { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.sidebar-action { width: 100%; border: 0; text-align: left; background: transparent; cursor: pointer; font-weight: 450; }
+.main-column { min-height: 100vh; margin-left: 246px; }
+.topbar { min-height: 54px; display: flex; align-items: center; gap: 12px; padding: 0 30px; background: #ffffffbd; border-bottom: 1px solid var(--line); backdrop-filter: blur(14px); }
+:root[data-theme="dark"] .topbar { background: #111f35eb; }
+.page-context { color: var(--muted); font-size: 13px; }
+.mobile-menu,.mobile-brand { display: none; }
 main { position: relative; }
+main.shell { width: min(1200px, 96%); margin-inline: auto; }
 .content { position: relative; padding-bottom: 34px; }
-.title { height: 188px; display: flex; flex-direction: column; justify-content: center; gap: 12px; }
-h1 { font-size: 36px; line-height: 1.3; font-weight: 700; letter-spacing: -.9px; margin: 0; }
-.title p { font-size: 16px; margin: 0; color: var(--muted); }
+.title { height: 164px; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
+h1 { font-size: 34px; line-height: 1.3; font-weight: 700; letter-spacing: -.9px; margin: 0; }
+.title p { font-size: 15px; margin: 0; color: var(--muted); }
 .shortcuts a { display: inline-flex; gap: 7px; align-items: center; color: var(--blue); background: var(--surface); border: 1px solid var(--border); font-size: 14px; font-weight: 550; border-radius: 9px; padding: 8px 13px; }
 .shortcuts a:hover { background: var(--tint); border-color: var(--blue); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr); gap: 24px; }
@@ -231,49 +296,36 @@ dl { display: grid; grid-template-columns: 85px 1fr; gap: 10px; font-size: 14px;
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .result { margin-top: 20px; line-height: 1.85; font-size: 14px; overflow-wrap: anywhere; scroll-margin-bottom: 25px; }
-@media(max-width: 1180px) {
-  .header-inner { gap: 23px; }
-  nav { gap: 12px; }
-  nav a { font-size: 14px; gap: 5px; }
-  .online { font-size: 0; gap: 0; }
-  .online::after { display: none; }
-}
-@media(max-width: 1000px) {
-  .account-tool span { display: none; }
-  .account-tool { justify-content: center; width: 32px; }
-  .workspace { gap: 16px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-  .overview { gap: 16px; }
-}
-@media(max-width: 870px) {
-  .workspace { grid-template-columns: minmax(0, 1fr); }
+.sidebar-scrim { display: none; }
+@media(max-width: 1040px) {
+  .sidebar { width: 220px; padding-inline: 13px; }
+  .main-column { margin-left: 220px; }
+  .workspace { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .overview { grid-template-rows: auto; }
-  nav svg { display: none; }
 }
 @media(max-width: 760px) {
-  .header-inner { flex-wrap: wrap; height: auto; gap: 0; }
-  .tools { order: 2; gap: 4px; }
-  .online { font-size: 12px; gap: 6px; margin-right: 6px; }
-  .brand { font-size: 20px; height: 62px; gap: 6px; }
-  .brand img { width: 29px; }
-  nav { order: 3; width: 100%; height: 45px; justify-content: space-between; gap: 0; }
-  nav a { font-size: 14px; justify-content: center; gap: 6px; padding: 0 5px; }
-  nav svg { display: block; }
-  .title { min-height: 120px; height: auto; padding-block: 22px; gap: 8px; }
-  h1 { font-size: 29px; }
-  .title p { font-size: 14px; }
+  .sidebar { width: min(290px, 84vw); transform: translateX(-105%); visibility: hidden; transition: transform .2s ease, visibility .2s; box-shadow: 15px 0 50px #12294a20; }
+  .sidebar.open { transform: translateX(0); visibility: visible; }
+  .sidebar-scrim { position: fixed; inset: 0; display: block; z-index: 29; width: 100%; background: #0d244a55; border: 0; }
+  .main-column { margin-left: 0; }
+  .topbar { min-height: 60px; padding-inline: 14px; }
+  .mobile-menu { display: inline-grid; place-items: center; flex: none; }
+  .mobile-brand { color: var(--ink); display: inline-flex; align-items: center; gap: 6px; font-weight: 730; font-size: 19px; }
+  .page-context { margin-left: auto; font-size: 12px; }
+  main.shell { width: 94%; }
+  .title { min-height: 126px; height: auto; padding-block: 20px; gap: 8px; }
+  h1 { font-size: 28px; }
+  .title p { font-size: 13px; }
   footer { flex-direction: column; gap: 14px; }
 }
-@media(max-width: 540px) {
-  nav { height: 56px; }
-  nav a { flex: 1; padding: 0 3px; font-size: 13px; flex-direction: column; gap: 4px; }
+@media(max-width: 500px) {
+  .topbar { min-height: 56px; }
+  .mobile-brand { font-size: 17px; }
+  .page-context { max-width: 96px; text-align: right; }
   .shortcuts a { font-size: 13px; padding: 9px 10px; gap: 5px; }
   h1 { font-size: 26px; }
-  .title p { font-size: 12px; max-width: 75%; }
-  .online { font-size: 0; gap: 0; margin-inline: 4px; }
 }
-@media(max-width: 355px) {
-  .brand { font-size: 16px; gap: 2px; }
-  .tools { gap: 0; }
-  .online { display: none; }
+@media(prefers-reduced-motion: reduce) {
+  .sidebar { transition: none; }
 }
 </style>

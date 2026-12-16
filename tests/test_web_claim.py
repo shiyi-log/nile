@@ -70,8 +70,7 @@ def test_standalone_needs_local_configuration(client, runner):
     payload = {**FORM, "botAccount": None, "group": "zh2"}
     assert client.post("/api/claim", json=payload).status_code == 409
     runner.assert_not_called()
-    for name in ("telegram.key", "telegram.enc"):
-        (web.faucet.STATE_DIR / name).write_text("private-detail")
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-session", address=FORM["address"])
     response = client.post("/api/claim", json=payload)
     assert response.status_code == 200
     command = runner.call_args.args[0]

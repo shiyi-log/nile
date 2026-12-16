@@ -31,6 +31,8 @@ class _Job(BaseModel):
     # 旧版预约只会发到英文群。新预约保存确认时的群组，执行时不读取页面选择。
     group: GroupId = DEFAULT_GROUP
     botAccount: int | None = Field(gt=0, lt=2**63)
+    # 旧预约没有该字段，缺省表示当时的独立账号 1 或 Bot 账号。
+    accountId: int | None = Field(default=None, gt=0, lt=2**63)
     below: str | None = Field(max_length=80)
     dueAt: int = Field(gt=0)
     status: Literal["pending", "running", "finished", "cancelled", "expired"] = "pending"
@@ -50,10 +52,15 @@ class _Job(BaseModel):
                 raise ValueError("阈值无效") from error
         if (self.status == "finished") != (self.result is not None):
             raise ValueError("预约状态和结果不匹配")
+        if self.botAccount is not None and self.accountId is not None:
+            raise ValueError("预约账号类型冲突")
         return self
 
     def public(self) -> dict:
         data = self.model_dump(mode="json", exclude={"accountKey"})
+        if self.accountId is None:
+            # 保持旧预约公开结构，旧页面和调用方无需升级即可读取。
+            data.pop("accountId", None)
         if self.result and any(self.accountKey in line for line in self.result.lines):
             data["result"] = _unknown().model_dump(mode="json")
         return data
@@ -90,7 +97,7 @@ def public_state() -> dict | None:
 
 def reserve(
     *, network: str, address: str, asset: str, bot_account: int | None, below: str | None,
-    group: GroupId = DEFAULT_GROUP, due_at: int | None = None,
+    group: GroupId = DEFAULT_GROUP, due_at: int | None = None, account_id: int | None = None,
 ) -> dict:
     with faucet._locked():
         previous = _read()
@@ -99,9 +106,18 @@ def reserve(
         assets = ("trx", "usdt") if asset == "both" else (asset,)
         item = argparse.Namespace(
             network=network, address=address, asset=assets[0], bot_account=bot_account, group=group,
+            account_id=account_id,
         )
         try:
+            if bot_account is not None and account_id is not None:
+                raise faucet.FaucetError("不能同时选择 Bot 账号和独立账号")
+            from scripts import telegram_accounts
+
+            if bot_account is None:
+                telegram_accounts.require_address(account_id or 1, address)
             key = faucet._account_key(item)
+            if bot_account is not None:
+                telegram_accounts.require_address_for_identity(key, address)
             until = max(
                 max(faucet._until(faucet._cooldown(network, coin, key)), faucet._shared_until(network, coin))
                 for coin in assets
@@ -120,7 +136,8 @@ def reserve(
                 raise faucet.FaucetError("预约时间不能早于所选币种冷却结束后 1 分钟。")
             job = _Job(
                 id=secrets.token_hex(16), network=network, address=address, asset=asset, group=group,
-                botAccount=bot_account, below=below, dueAt=due_at, accountKey=key,
+                botAccount=bot_account, accountId=account_id if bot_account is None else None,
+                below=below, dueAt=due_at, accountKey=key,
             )
         except (OSError, ValueError):
             raise faucet.FaucetError("无法核实预约参数、账号或冷却记录。") from None
@@ -154,7 +171,7 @@ def _finish(job: _Job, result: ClaimResult, *, started: int | None = None) -> di
     state = _store(job)
     # 先保存预约终态，再记入历史。未执行就取消或过期的预约不算申请。
     claim_history.record(
-        "scheduled", {key: state[key] for key in claim_history.Selection.model_fields},
+        "scheduled", {key: state.get(key) for key in claim_history.Selection.model_fields},
         ClaimResult.model_validate(state["result"]), timestamp=started or job.dueAt * 1000, entry_id=job.id,
     )
     return state
@@ -195,10 +212,13 @@ def run_due(job_id: str | None = None) -> dict | None:
         started = claim_history.timestamp_ms()
         result = _unknown()
         try:
-            report = run_claim(
+            claim_args = dict(
                 network=job.network, address=job.address, asset=job.asset, bot_account=job.botAccount,
                 below=job.below, group=job.group, expected_account_key=job.accountKey,
             )
+            if job.accountId is not None:
+                claim_args["account_id"] = job.accountId
+            report = run_claim(**claim_args)
             result = ClaimResult.model_validate(report)
         except Exception:
             # 不能从异常推断消息未发出，也不向浏览器透传错误详情。

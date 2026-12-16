@@ -26,7 +26,6 @@ if not __package__:
 
 from scripts.faucet_groups import DEFAULT_GROUP, EN_USERNAME as GROUP, GROUPS, INVITE_INVALID, FaucetGroup
 from scripts.networks import NETWORK_ENDPOINTS, USDT_CONTRACTS
-from scripts.telegram_secrets import TelegramSecretBox
 from scripts.tron_readonly import (
     TronReadonlyClient, TronReadonlyError, format_base_unit_amount, tron_address_to_hex,
 )
@@ -57,6 +56,11 @@ class FaucetError(Exception):
     """只允许向终端展示固定文案。"""
 
 
+# -I -u 直接执行脚本时，统一子模块导入下的 FaucetError 和配置常量。
+if not __package__:
+    sys.modules.setdefault("scripts.testnet_faucet", sys.modules[__name__])
+
+
 def _threshold(value: str) -> int:
     # TRX 和内置的测试网 USDT 都是六位精度，按整数比较。
     if re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value):
@@ -75,10 +79,12 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     action.add_argument("--claim", action="store_true", help="将领取指令和地址公开发送到所选开发者群")
     parser.add_argument("--group", choices=tuple(GROUPS), help="领取群组，en 英文群（默认），zh1 中文 1 群，zh2 中文 2 群")
     parser.add_argument("--network", choices=tuple(NETWORK_ENDPOINTS))
-    parser.add_argument("--address", help="测试钱包的公开 Base58Check 地址")
+    parser.add_argument("--address", help="测试钱包的公开 Base58Check 地址；登录时用来绑定账号")
     parser.add_argument("--asset", type=str.lower, choices=("trx", "usdt", "both"), help="默认 trx，both 对同一地址分别申请两种币")
     parser.add_argument("--below", type=_threshold, help="仅当余额低于此数量时申请")
     parser.add_argument("--bot-account", type=int, metavar="ID", help="由相邻 bot 项目中指定编号的个人账号申请")
+    parser.add_argument("--account-id", type=int, metavar="ID", help="水龙头独立 Telegram 账号编号，默认 1")
+    parser.add_argument("--label", default="", help="登录时设置独立 Telegram 账号备注")
     parser.add_argument("--expected-account-key", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.expected_account_key is not None and (
@@ -87,10 +93,25 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         parser.error("预约账号标识不合法")
     if args.bot_account is not None and not 0 < args.bot_account < 2**63:
         parser.error("--bot-account 必须是有效的 Bot 本地账号编号")
+    if args.account_id is not None and not 0 < args.account_id < 2**63:
+        parser.error("--account-id 必须是有效的独立账号编号")
+    if args.bot_account is not None and args.account_id is not None:
+        parser.error("--bot-account 不能与 --account-id 同时使用")
     if args.login:
-        if any((args.network, args.address, args.asset, args.below, args.bot_account, args.group)):
-            parser.error("--login 需要单独执行")
+        if any((args.network, args.asset, args.below, args.bot_account, args.group)):
+            parser.error("--login 只能附带 --account-id 和 --address")
+        if args.account_id is None and args.address is None:
+            parser.error("添加独立账号时请手动传入固定地址（--address）")
+        if len(args.label) > 32:
+            parser.error("账号备注不能超过 32 个字符")
+        if args.address is not None:
+            try:
+                tron_address_to_hex(args.address)
+            except ValueError:
+                parser.error("固定领币地址格式或校验和错误")
         return args
+    if args.label:
+        parser.error("--label 仅用于添加或重新登录独立账号")
     if not args.network or not args.address:
         parser.error("请提供 --network 和 --address")
     if args.asset == "both" and args.below:
@@ -103,6 +124,9 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         parser.error("测试钱包地址格式或校验和错误")
     args.asset = args.asset or "trx"
     args.group = args.group or DEFAULT_GROUP
+    # 独立账号默认为本地编号 1，Bot 账号不读取水龙头的独立账号配置。
+    if args.bot_account is None:
+        args.account_id = args.account_id or 1
     return args
 
 
@@ -129,7 +153,7 @@ def _save(path: Path, text: str) -> None:
         os.replace(tmp.name, path)
 
 
-async def _login() -> None:
+async def _login(args: argparse.Namespace) -> None:
     from scripts.telegram_account_login import (
         normalize_telegram_phone, send_code, sign_in_code, sign_in_password,
     )
@@ -144,8 +168,6 @@ async def _login() -> None:
         phone = normalize_telegram_phone(getpass("Telegram 手机号（含国家码）: "))
     except ValueError:
         raise FaucetError("请使用国际格式的手机号") from None
-    profile = STATE_DIR / "telegram.enc"
-    box = TelegramSecretBox(STATE_DIR / "telegram.key", profile)
     credentials = (int(api_id), api_hash)
     code_hash, session = await send_code(phone, *credentials)
     result = await sign_in_code(session, phone, getpass("登录验证码: ").strip(), code_hash, *credentials)
@@ -154,10 +176,13 @@ async def _login() -> None:
     user = result["user"]
     if not user or user.bot or not result["session_string"]:
         raise FaucetError("登录失败，请使用 Telegram 个人账号")
-    # 独立登录只使用水龙头自己的配置目录。
-    data = json.dumps([*credentials, user.id, result["session_string"]])
-    _save(profile, box.encrypt(data))
-    print("登录完成。请确认已加入所选开发者群，本次未发送领币指令。")
+    # 账号模块负责按编号保存加密会话，并拒绝用新用户覆盖旧账号。
+    from scripts import telegram_accounts
+    account_id = telegram_accounts.save_login(
+        credentials, user.id, result["session_string"], address=args.address, label=args.label,
+        account_id=args.account_id, allow_existing=True,
+    )
+    print(f"登录完成，独立账号 #{account_id} 已保存。请确认已加入所选开发者群，本次未发送领币指令。")
 
 
 def _defer(path: Path, seconds: int) -> None:
@@ -268,16 +293,12 @@ def _bot_request(
     return False
 
 
-def _profile() -> tuple[int, str, int, str]:
-    profile = STATE_DIR / "telegram.enc"
-    key = STATE_DIR / "telegram.key"
-    if not profile.is_file() or not key.is_file():
-        raise FaucetError("请先单独运行 --login 登录水龙头专用账号")
-    box = TelegramSecretBox(key, profile)
-    api_id, api_hash, user_id, session = json.loads(box.decrypt(profile.read_text()))
-    if type(user_id) is not int or user_id <= 0:
-        raise FaucetError("登录已失效或账号不匹配，请重新执行 --login")
-    return api_id, api_hash, user_id, session
+def _profile(account_id: int | None = None) -> tuple[int, str, int, str]:
+    from scripts import telegram_accounts
+    try:
+        return telegram_accounts.profile(account_id)
+    except (FaucetError, OSError, ValueError):
+        raise FaucetError("请先登录所选独立 Telegram 账号") from None
 
 
 def _identity(user_id: int) -> str:
@@ -287,7 +308,8 @@ def _identity(user_id: int) -> str:
 
 def _account_key(item: argparse.Namespace) -> str:
     if item.bot_account is None:
-        return _identity(_profile()[2])
+        account_id = getattr(item, "account_id", None) or 1
+        return _identity(_profile(account_id)[2])
     key = _bot_request(item, identify=True)
     if not isinstance(key, str):
         raise FaucetError("无法核实发送账号，本次未发送。")
@@ -315,8 +337,8 @@ def _shared_until(network: str, asset: str) -> int:
 
 def account_cooldowns(item: argparse.Namespace) -> dict[str, int]:
     values = {asset: _shared_until(item.network, asset) for asset in ("trx", "usdt")}
-    # 没有本网络的有效账号记录时，不打开登录配置或查询 Bot。
-    if any(_until(path) for path in STATE_DIR.glob(f"account-{item.network}-*.until")):
+    # 独立账号编号可以直接定位身份。Bot 入口沿用旧优化，没有账号冷却记录时不必查询身份。
+    if item.bot_account is None or any(_until(path) for path in STATE_DIR.glob(f"account-{item.network}-*.until")):
         key = _account_key(item)
         for asset, shared in values.items():
             values[asset] = max(shared, _until(_cooldown(item.network, asset, key)))
@@ -351,11 +373,11 @@ async def _resolve_group(client, target: FaucetGroup):
     return group
 
 
-async def _send(command: str, cooldown: Path, account_key: str, target: FaucetGroup) -> bool:
+async def _send(command: str, cooldown: Path, account_key: str, target: FaucetGroup, account_id: int = 1, address: str | None = None) -> bool:
     from telethon import TelegramClient, errors
     from telethon.sessions import StringSession
 
-    api_id, api_hash, user_id, session = _profile()
+    api_id, api_hash, user_id, session = _profile(account_id)
     if _identity(user_id) != account_key:
         raise FaucetError("登录已失效或账号不匹配，请重新执行 --login")
     client = TelegramClient(
@@ -371,6 +393,9 @@ async def _send(command: str, cooldown: Path, account_key: str, target: FaucetGr
                 raise FaucetError("登录已失效或账号不匹配，请重新执行 --login")
             if not _has_username(user):
                 raise FaucetError(GROUP_CHECKS["username_required"])
+            if address is not None:
+                from scripts import telegram_accounts
+                telegram_accounts.require_address(account_id, address)
             group = await _resolve_group(client, target)
         # 网络超时可能发生在服务器收到消息之后。先持久化冷却，结果未知时也不重发。
         _defer(cooldown, COOLDOWN + SEND_TIMEOUT)
@@ -462,20 +487,28 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
         account_key = None
         for item in items:
             try:
-                until = _shared_until(item.network, item.asset)
-                if not until:
-                    account_key = account_key or _account_key(item)
-                    if item.expected_account_key is not None and account_key != item.expected_account_key:
-                        raise FaucetError("发送账号已更换，已停止预约，本次未发送。")
-                    cooldown = _cooldown(item.network, item.asset, account_key)
-                    until = _until(cooldown)
+                account_key = account_key or _account_key(item)
+                if item.expected_account_key is not None and account_key != item.expected_account_key:
+                    raise FaucetError("发送账号已更换，已停止预约，本次未发送。")
+                if item.bot_account is None:
+                    from scripts import telegram_accounts
+                    telegram_accounts.require_address(getattr(item, "account_id", None) or 1, item.address)
+                else:
+                    # 若 Bot 和独立账号身份相同，也沿用其已设置的固定地址。
+                    from scripts import telegram_accounts
+                    telegram_accounts.require_address_for_identity(account_key, item.address)
+                cooldown = _cooldown(item.network, item.asset, account_key)
+                until = max(_shared_until(item.network, item.asset), _until(cooldown))
                 if until:
                     _announce(item, f"{item.asset.upper()} 仍在冷却，还剩 {max(1, until - int(time.time()))} 秒，本次未发送。")
                     continue
                 if item.bot_account:
                     sent = _bot_request(item, cooldown=cooldown, account_key=account_key)
                 else:
-                    sent = asyncio.run(_send(_command(item), cooldown, account_key, GROUPS[item.group]))
+                    sent = asyncio.run(_send(
+                        _command(item), cooldown, account_key, GROUPS[item.group],
+                        getattr(item, "account_id", None) or 1, item.address,
+                    ))
             except FaucetError as error:
                 _announce(item, f"{item.asset.upper()} {error}", error=True)
                 status = 1
@@ -497,7 +530,7 @@ def _execute(args: argparse.Namespace) -> int:
     try:
         if args.login:
             with _locked():
-                asyncio.run(_login())
+                asyncio.run(_login(args))
             return 0
         assets = ("trx", "usdt") if args.asset == "both" else (args.asset,)
         items = [argparse.Namespace(**(vars(args) | {"asset": asset})) for asset in assets]
@@ -535,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
     data = {
         "network": args.network, "address": args.address, "asset": args.asset, "group": args.group,
         "botAccount": args.bot_account,
+        "accountId": args.account_id if args.bot_account is None else None,
         "below": format_base_unit_amount(args.below, 6) if args.below is not None else None,
     }
     claim_history.record("cli", data, _report(code, "\n".join(args.report_lines)), timestamp=started)

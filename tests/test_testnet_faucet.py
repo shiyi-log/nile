@@ -42,6 +42,7 @@ def test_preview_is_offline(provider, capsys, network, asset, command):
     ["--network", "mainnet", "--address", ADDRESS, "--claim"],
     [*NILE, "--group", "https://t.me/another", "--claim"],
     ["--login", "--group", "zh1"],
+    ["--login"], ["--login", "--label", "only"],
     ["--network", "nile", "--address", ADDRESS[:-1] + "n", "--claim"],
     [*NILE, "--check", "--claim"],
     [*NILE, "--login", "--claim"],
@@ -77,7 +78,7 @@ def test_balance_at_or_above_threshold_skips_claim(provider, threshold, balance)
 def test_missing_login_never_uses_service_account(provider, capsys):
     provider.return_value.account_balance_sun.return_value = 0
     assert faucet.main([*NILE, "--claim"]) == 1
-    assert "--login" in capsys.readouterr().err
+    assert "独立 Telegram 账号" in capsys.readouterr().err
     assert not (faucet.STATE_DIR / "telegram.key").exists()
 
 
@@ -108,20 +109,22 @@ def signed_in(monkeypatch, tmp_path):
     node.account_balance_sun.return_value = 0
     node.token_balance.return_value = 0
     monkeypatch.setattr(faucet, "TronReadonlyClient", Mock(return_value=node))
-    assert faucet.main(["--login"]) == 0
+    assert faucet.main(["--login", "--address", ADDRESS]) == 0
     login.sign_in_password.assert_awaited_once()
     telegram.send_message.assert_not_awaited()
     return telegram, node
 
 
 def test_login_is_private(signed_in, capsys):
-    profile = faucet.STATE_DIR / "telegram.enc"
+    profile = faucet.STATE_DIR / "telegram-accounts.enc"
     assert profile.stat().st_mode & 0o777 == 0o600
     assert (faucet.STATE_DIR / "telegram.key").stat().st_mode & 0o777 == 0o600
     assert faucet.STATE_DIR.stat().st_mode & 0o777 == 0o700
     output = capsys.readouterr()
     for value in ("a" * 32, "fixture-session", "fixture-code", "fixture-password", "+12025550123"):
         assert value not in profile.read_text() + output.out + output.err
+    from scripts.telegram_accounts import list_accounts
+    assert list_accounts() == [{"id": 1, "label": "", "address": ADDRESS}]
 
 
 def test_claim_then_cooldown_and_other_asset(signed_in, monkeypatch, capsys):
@@ -236,7 +239,7 @@ def test_timeout_does_not_resend(signed_in, capsys):
     telegram.send_message.assert_awaited_once()
 
 
-def test_cooldown_shared_across_addresses_expires(signed_in, monkeypatch):
+def test_fixed_address_blocks_other_addresses_and_cooldown_expires(signed_in, monkeypatch, capsys):
     telegram, _ = signed_in
     telegram.send_message.return_value = None
     clock = Mock()
@@ -244,7 +247,9 @@ def test_cooldown_shared_across_addresses_expires(signed_in, monkeypatch):
     monkeypatch.setattr(faucet, "time", clock)
     assert faucet.main([*NILE, "--claim"]) == 3
     clock.time.return_value += 86399
-    assert faucet.main(["--network", "nile", "--address", "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q", "--claim"]) == 0
+    other = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
+    assert faucet.main(["--network", "nile", "--address", other, "--claim"]) == 1
+    assert "绑定不一致" in capsys.readouterr().err
     telegram.send_message.assert_awaited_once()
     clock.time.return_value += 60
     assert faucet.main([*NILE, "--claim"]) == 3
@@ -341,6 +346,100 @@ def test_reject_invalid_bot_selection(extra, bot_project):
     with pytest.raises(SystemExit):
         faucet.main([*NILE, "--bot-account", "3", *extra])
     bot_project.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [
+    ["--account-id", "0"], ["--account-id", "-1"], ["--account-id", "1", "--bot-account", "5"],
+])
+def test_reject_invalid_standalone_account_selection(extra, provider, bot_project):
+    with pytest.raises(SystemExit) as error:
+        faucet.main([*NILE, *extra])
+    assert error.value.code == 2
+    provider.assert_not_called()
+    bot_project.assert_not_called()
+
+
+def test_account_id_selects_standalone_for_preview_and_readonly(provider, monkeypatch):
+    profile = Mock(return_value=(1, "hash", 202, "session"))
+    monkeypatch.setattr("scripts.telegram_accounts.profile", profile)
+    preview = faucet._parse([*NILE, "--account-id", "4"])
+    assert preview.account_id == 4 and preview.bot_account is None
+    assert faucet._account_key(preview) == faucet._identity(202)
+    profile.assert_called_once_with(4)
+    profile.reset_mock()
+    assert faucet.account_cooldowns(preview) == {"trx": 0, "usdt": 0}
+    profile.assert_called_once_with(4)
+
+
+def test_multiple_standalone_accounts_keep_distinct_fixed_addresses_and_cooldowns(
+    signed_in, monkeypatch, capsys,
+):
+    from scripts import telegram_accounts
+
+    telegram, node = signed_in
+    other = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
+    assert telegram_accounts.save_login(
+        (1234, "a" * 32), 303, "fixture-session-2", address=other, label="备用",
+    ) == 2
+    telegram.get_me.side_effect = [
+        SimpleNamespace(id=202, bot=False, username="fixture_name"),
+        SimpleNamespace(id=303, bot=False, username="fixture_name"),
+    ]
+    monkeypatch.setattr(faucet.time, "sleep", lambda _: None)
+    node.account_balance_sun.side_effect = [0, 1, 0, 1]
+
+    assert faucet.main([*NILE, "--claim"]) == 0
+    assert faucet.main(["--network", "nile", "--address", other, "--account-id", "2", "--claim"]) == 0
+    telegram.send_message.assert_awaited()
+    assert [call.args[1] for call in telegram.send_message.await_args_list] == [
+        f"!nile {ADDRESS}", f"!nile {other}",
+    ]
+    now = int(faucet.time.time())
+    assert faucet.account_cooldowns(faucet._parse(NILE))["trx"] >= now + 86390
+    second = faucet._parse(["--network", "nile", "--address", other, "--account-id", "2"])
+    assert faucet.account_cooldowns(second)["trx"] >= now + 86390
+    assert faucet._cooldown("nile", "trx", faucet._identity(202)).read_text()
+    assert faucet._cooldown("nile", "trx", faucet._identity(303)).read_text()
+    assert "备用" == next(item["label"] for item in telegram_accounts.list_accounts() if item["id"] == 2)
+
+
+def test_account_two_cannot_claim_to_another_account_address(signed_in, capsys):
+    from scripts import telegram_accounts
+
+    telegram, _ = signed_in
+    other = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
+    telegram_accounts.save_login((1234, "a" * 32), 303, "fixture-session-2", address=other)
+    assert faucet.main([*NILE, "--account-id", "2", "--claim"]) == 1
+    assert "绑定不一致" in capsys.readouterr().err
+    telegram.connect.assert_not_awaited()
+    assert not faucet._cooldown("nile", "trx", faucet._identity(303)).exists()
+
+
+def test_cli_adds_new_login_and_relogin_preserves_fixed_address(signed_in, monkeypatch, capsys):
+    from scripts import telegram_account_login as login
+    from scripts import telegram_accounts
+
+    login.sign_in_password.return_value = {
+        "user": SimpleNamespace(id=303, bot=False, username="fixture_name"),
+        "session_string": "fixture-session-2",
+    }
+    monkeypatch.setattr(faucet, "getpass", Mock(side_effect=[
+        "1234", "a" * 32, "+12025550124", "fixture-code", "fixture-password",
+    ]))
+    other = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
+    assert faucet.main(["--login", "--address", other, "--label", "备用"]) == 0
+    assert [(item["id"], item["address"], item["label"]) for item in telegram_accounts.list_accounts()] == [
+        (1, ADDRESS, ""), (2, other, "备用"),
+    ]
+    # 显式重登目标账号必须由同一 Telegram 用户确认，且不改变已绑定地址。
+    login.sign_in_password.return_value["user"].id = 202
+    monkeypatch.setattr(faucet, "getpass", Mock(side_effect=[
+        "1234", "a" * 32, "+12025550123", "fixture-code", "fixture-password",
+    ]))
+    assert faucet.main(["--login", "--account-id", "1", "--address", other]) == 1
+    assert "不会修改账号绑定地址" in capsys.readouterr().err
+    assert telegram_accounts.list_accounts()[0]["address"] == ADDRESS
+    assert telegram_accounts.profile(1)[2] == 202
 
 
 def test_bot_send_and_shared_cooldown(bot_project, provider, monkeypatch, capsys):

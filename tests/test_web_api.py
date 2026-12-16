@@ -75,7 +75,7 @@ def test_state_preserves_address_order_and_combines_limits(client):
     (state / "shasta-usdt.until").write_text(str(until - 100))
     (state / "telegram.key").write_text("private-detail")
     assert client.get("/api/state").json() == {
-        "addresses": [OTHER, ADDRESS], "standalone": False, "group": web.faucet.GROUP,
+        "addresses": [OTHER, ADDRESS], "standalone": False, "group": web.faucet.GROUP, "accounts": [],
         "groups": [
             {"id": "en", "name": "TRON 英文开发者群", "url": "https://t.me/TronOfficialDevelopersGroupEn"},
             {"id": "zh1", "name": "TRON 中文开发者 1 群", "url": "https://t.me/+C2AxlIxQr5Q0ZjRl"},
@@ -90,8 +90,7 @@ def test_state_preserves_address_order_and_combines_limits(client):
     (state / "telegram.until").write_text("1")
     result = client.get("/api/state")
     assert result.headers["Cache-Control"] == "no-store"
-    assert result.json()["standalone"] is True
-    assert result.json()["cooldowns"]["shasta"] == {"trx": 0, "usdt": until - 100}
+    assert_error(result, 500)
     assert "private-detail" not in result.text
 
 
@@ -122,8 +121,10 @@ def account_cooldowns(monkeypatch):
     ({}, "trx"),
     ({"network": "shasta", "asset": "usdt", "botAccount": None, "group": "zh2"}, "usdt"),
 ])
-def test_cooldown_only_returns_both_timestamps(client, account_cooldowns, overrides, first_asset):
+def test_cooldown_only_returns_both_timestamps(client, account_cooldowns, monkeypatch, overrides, first_asset):
     form = FORM | overrides
+    bind_check = Mock()
+    monkeypatch.setattr(web.telegram_accounts, "require_address", bind_check)
     until = int(time.time()) + 600
     account_cooldowns.return_value = {"trx": until, "usdt": 0, "account": "private-detail"}
     response = client.post("/api/cooldown", headers=HEADERS, json=form)
@@ -136,6 +137,10 @@ def test_cooldown_only_returns_both_timestamps(client, account_cooldowns, overri
         form["network"], first_asset, form["botAccount"], ADDRESS,
     )
     assert args.group == form.get("group", "en")
+    if form["botAccount"] is None:
+        bind_check.assert_called_once_with(form.get("accountId"), ADDRESS)
+    else:
+        bind_check.assert_not_called()
     web.faucet._bot_request.assert_not_called()
     web.TronReadonlyClient.assert_not_called()
     assert not web.faucet.STATE_DIR.exists()
@@ -243,10 +248,7 @@ def test_bot_preflight_is_local_only(client, changes):
 def test_standalone_preflight_only_checks_files(client):
     form = {**FORM, "botAccount": None}
     assert_error(client.post("/api/preflight", headers=HEADERS, json=form), 409)
-    state = web.faucet.STATE_DIR
-    state.mkdir()
-    for name in ("telegram.key", "telegram.enc"):
-        (state / name).write_text("private-detail")
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-session", address=ADDRESS)
     response = client.post("/api/preflight", headers=HEADERS, json=form)
     assert response.status_code == 200 and response.json()["message"]
     assert "private-detail" not in response.text

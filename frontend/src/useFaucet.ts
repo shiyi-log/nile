@@ -71,6 +71,7 @@ export function useFaucet() {
   const initial = (): RequestData => ({
     network: 'nile', group: defaultGroup, address: addressList.value[0] ?? '', asset: 'both', below: null,
     botAccount: import.meta.env.VITE_DEFAULT_ACCOUNT === 'standalone' ? null : 1,
+    accountId: import.meta.env.VITE_DEFAULT_ACCOUNT === 'standalone' ? 1 : null,
   })
   const selection = shallowRef<RequestData>(initial())
   const groups = computed(() => settings.value?.groups ?? [])
@@ -152,7 +153,14 @@ export function useFaucet() {
       if (jobVersion === version) job.value = schedule.job
       const firstLoad = !settings.value
       settings.value = state
-      if (firstLoad && !selection.value.address) update({ address: state.addresses[0] ?? '' })
+      if (firstLoad) {
+        const selected = state.accounts.find(account => account.id === (selection.value.accountId ?? 1))
+        if (selection.value.botAccount === null) {
+          update({ accountId: selected?.id ?? 1, address: selected?.address ?? selection.value.address })
+        } else if (!selection.value.address) {
+          update({ address: state.addresses[0] ?? '' })
+        }
+      }
       now.value = Math.floor(Date.now() / 1000)
       serviceError.value = ''
     } catch (error) {
@@ -167,7 +175,14 @@ export function useFaucet() {
     warning.value = ''
     latest.value = undefined
     confirmation.value = undefined
-    selection.value = { ...selection.value, ...patch }
+    const next = { ...selection.value, ...patch }
+    if (next.botAccount === null) {
+      const chosen = settings.value?.accounts.find(account => account.id === (next.accountId ?? 1))
+      if (chosen?.address) next.address = chosen.address
+    } else {
+      next.accountId = null
+    }
+    selection.value = next
   }
 
   function reset() {

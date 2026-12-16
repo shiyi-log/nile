@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { ArrowUpRight, BookOpen, CalendarClock, Check, ChevronDown, Clock3, LoaderCircle, RotateCcw, Send, SlidersHorizontal, Users } from 'lucide-vue-next'
-import { claimLabels, type Asset, type FaucetGroup, type RequestData, sender } from '../api'
+import { claimLabels, type Asset, type FaucetGroup, type RequestData, sender, type TelegramAccount } from '../api'
 import AddressBook from './AddressBook.vue'
 import ModalPanel from './ModalPanel.vue'
 import CopyButton from './CopyButton.vue'
@@ -11,6 +11,7 @@ const props = defineProps<{
   model: RequestData
   groups: FaucetGroup[]
   addresses: string[]
+  accounts: TelegramAccount[]
   busy: string
   standalone: boolean
   cooling: boolean
@@ -32,6 +33,8 @@ const picker = shallowRef(false)
 const accountPanel = shallowRef(false)
 const account = shallowRef('1')
 const mode = shallowRef<'bot' | 'standalone'>('bot')
+const accountId = shallowRef(String(props.model.accountId ?? 1))
+const independent = computed(() => props.accounts.find(item => item.id === (props.model.accountId ?? 1)))
 const validId = computed(() => /^[1-9]\d*$/.test(account.value) && Number.isSafeInteger(Number(account.value)))
 const number = computed(() => {
   const index = props.addresses.indexOf(props.model.address)
@@ -40,11 +43,18 @@ const number = computed(() => {
 function openAccount() {
   mode.value = props.model.botAccount == null ? 'standalone' : 'bot'
   account.value = String(props.model.botAccount ?? 1)
+  accountId.value = String(props.model.accountId ?? 1)
   accountPanel.value = true
 }
 function saveAccount() {
   if (mode.value === 'bot' && !validId.value) return
-  emit('update', { botAccount: mode.value === 'bot' ? Number(account.value) : null })
+  const selected = props.accounts.find(item => item.id === Number(accountId.value))
+  if (mode.value === 'bot') {
+    emit('update', { botAccount: Number(account.value), accountId: null })
+  } else {
+    if (!selected?.address) return
+    emit('update', { botAccount: null, accountId: selected.id, address: selected.address })
+  }
   accountPanel.value = false
 }
 </script>
@@ -73,7 +83,7 @@ function saveAccount() {
         <div class="field">
           <span>发送账号</span>
           <button class="input account" type="button" aria-label="设置发送账号" @click="openAccount">
-            <TokenIcon type="telegram" :size="22"/>{{ sender(model.botAccount) }}<ChevronDown :size="17"/>
+            <TokenIcon type="telegram" :size="22"/>{{ model.botAccount === null ? (independent?.label || '独立账号') + ' #' + model.accountId : sender(model.botAccount) }}<ChevronDown :size="17"/>
           </button>
         </div>
       </div>
@@ -99,11 +109,12 @@ function saveAccount() {
             <label for="address">接收地址</label>
             <span v-if="number" class="number small-number">#{{ number }}</span>
           </div>
-          <button v-if="addresses.length" type="button" class="link" @click="picker = true"><BookOpen :size="16"/>选择地址</button>
+          <button v-if="addresses.length && model.botAccount !== null" type="button" class="link" @click="picker = true"><BookOpen :size="16"/>选择地址</button>
         </div>
         <div class="input address">
           <span v-if="number" class="number">#{{ number }}</span>
-          <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入 TRON 测试网公开地址" :value="model.address"
+          <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入 TRON 测试网公开地址"
+            :readonly="model.botAccount === null" :value="model.address"
             @focus="($event.target as HTMLInputElement).select()" @input="emit('update', { address: ($event.target as HTMLInputElement).value.trim() })"/>
           <CopyButton :text="model.address" label="复制接收地址"/>
         </div>
@@ -159,17 +170,26 @@ function saveAccount() {
         <label v-if="mode === 'bot'" class="field account-number">
           个人账号编号
           <span class="input"><input v-model.trim="account" inputmode="numeric" placeholder="填写 Bot 中的个人账号编号"/></span>
-          <span class="hint">请填写本地记录编号，无需输入手机号或验证码。</span>
+          <span class="hint">请填写相邻 Bot 项目的本地账号编号。</span>
         </label>
         <div v-else class="account-number">
-          <p>{{ standalone ? '已检测到独立登录配置，发送时将验证账号。' : '请先登录 Telegram 个人账号。' }}</p>
+          <label class="field">独立账号
+            <span class="input">
+              <select v-model="accountId" aria-label="独立账号">
+                <option v-for="item in accounts" :key="item.id" :value="String(item.id)" :disabled="!item.address">
+                  {{ item.label || '独立账号' }} #{{ item.id }}{{ item.address ? '' : '（未绑定地址）' }}
+                </option>
+              </select><ChevronDown :size="16"/>
+            </span>
+          </label>
+          <p>{{ standalone ? '账号只能使用已绑定的固定地址。更改绑定请到 Telegram 账号页面并再次确认。' : '请先添加 Telegram 账号并绑定固定地址。' }}</p>
           <button class="link" type="button" @click="accountPanel = false; emit('login')">
-            {{ standalone ? '管理独立账号' : '前往账号登录' }}
+            {{ standalone ? '管理 Telegram 账号' : '添加 Telegram 账号' }}
           </button>
         </div>
         <div class="modal-actions">
           <button type="button" class="secondary" @click="accountPanel = false">取消</button>
-          <button class="primary" :disabled="mode === 'bot' ? !validId : !standalone">保存设置</button>
+          <button class="primary" :disabled="mode === 'bot' ? !validId : !accounts.some(item => item.id === Number(accountId) && !!item.address)">保存设置</button>
         </div>
       </form>
     </ModalPanel>

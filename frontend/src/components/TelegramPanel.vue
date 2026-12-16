@@ -1,25 +1,30 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { CheckCircle2, KeyRound, LoaderCircle, LogIn, Smartphone } from 'lucide-vue-next'
-import { type AccountPanel, type TelegramStatus, message, RequestError, telegram } from '../api'
+import { type AccountPanel, type TelegramAccount, type TelegramStatus, message, RequestError, telegram } from '../api'
 import ModalPanel from './ModalPanel.vue'
+import TelegramBindingFields from './TelegramBindingFields.vue'
 import TelegramSettings from './TelegramSettings.vue'
 import TokenIcon from './TokenIcon.vue'
 
-const props = defineProps<{ initial: AccountPanel }>()
-const emit = defineEmits<{ close: []; loggedIn: []; useAccount: [] }>()
+const props = defineProps<{ initial: AccountPanel; addresses: string[]; account?: TelegramAccount }>()
+const emit = defineEmits<{ close: []; loggedIn: [accountId: number]; useAccount: [accountId: number] }>()
+// 打开时锁定重登目标，避免轮询刷新列表导致登录流程变成新增。
+const target = props.account
 const panel = shallowRef(props.initial)
 const status = shallowRef<TelegramStatus>()
 const step = shallowRef<'phone' | 'code' | 'password' | 'done'>('phone')
 const phone = shallowRef('')
 const code = shallowRef('')
 const password = shallowRef('')
-const replace = shallowRef(false)
+const address = shallowRef(target?.address ?? '')
+const label = shallowRef(target?.label ?? '')
+const loggedInId = shallowRef<number>()
 const busy = shallowRef(false)
 const saved = shallowRef(false)
 const error = shallowRef('')
-const title = computed(() => panel.value === 'settings' ? 'API 设置' : '账号登录')
-const canSend = computed(() => phone.value.trim().length > 0 && (!status.value?.loggedIn || replace.value))
+const title = computed(() => panel.value === 'settings' ? 'API 设置' : target ? '重新登录' : '添加 Telegram 账号')
+const canSend = computed(() => phone.value.trim().length > 0 && (!!target || /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(address.value)))
 let flow = ''
 
 // 登录过程只在当前对话框中保留。关闭、返回或离开页面时释放服务端的短期状态。
@@ -27,7 +32,6 @@ function release() {
   if (flow) void telegram.cancel(flow).catch(() => {})
   flow = ''
   phone.value = code.value = password.value = ''
-  replace.value = false
 }
 onBeforeUnmount(release)
 
@@ -74,7 +78,7 @@ function save(id: string, hash: string) {
 function start() {
   if (!canSend.value) return
   void run(async () => {
-    const result = await telegram.start(phone.value.trim(), replace.value)
+    const result = await telegram.start(phone.value.trim(), !!target, address.value, label.value.trim(), target?.id)
     phone.value = ''
     flow = result.flow
     step.value = result.step
@@ -90,7 +94,8 @@ function verify() {
     step.value = result.step
     if (result.step === 'done') {
       flow = ''
-      emit('loggedIn')
+      loggedInId.value = result.accountId
+      emit('loggedIn', result.accountId)
     }
   })
 }
@@ -117,34 +122,36 @@ function verify() {
     <div v-else-if="step === 'done'" class="success" role="status">
       <CheckCircle2 :size="38"/>
       <strong>登录成功</strong>
-      <p>独立账号已保存在本机。选择下方按钮可将它设为本次领取的发送账号。</p>
-      <button class="primary wide" type="button" @click="emit('useAccount')">使用独立账号</button>
+      <p>独立账号 #{{ loggedInId }} 已保存在本机。{{ address ? '固定领币地址' : '请先在账号管理中绑定领币地址。' }}</p>
+      <code v-if="address">{{ address }}</code>
+      <button v-if="loggedInId && address" class="primary wide" type="button" @click="emit('useAccount', loggedInId)">使用独立账号</button>
+      <button v-else class="primary wide" type="button" @click="emit('close')">完成</button>
     </div>
     <template v-else>
       <div class="identity">
         <TokenIcon type="telegram" :size="32"/>
-        <div>Telegram 个人账号<small>水龙头独立登录</small></div>
+        <div>Telegram 个人账号<small>{{ target ? '独立账号 #' + target.id : '新增登录不影响其他账号' }}</small></div>
         <button v-if="status.configured && step === 'phone'" type="button" class="link" :disabled="busy" @click="switchTo('settings')">
           <KeyRound :size="15"/>API 设置
         </button>
       </div>
       <template v-if="!status.configured">
-        <p>首次登录需要先设置 Telegram 应用的 API ID 和 API Hash。复用 Bot 项目的个人账号时可以直接在「发送账号」中选择。</p>
+        <p>首次登录需要先设置 Telegram 应用的 API ID 和 API Hash。</p>
         <button type="button" class="primary wide" @click="switchTo('settings')">去设置 API</button>
       </template>
       <form v-else-if="step === 'phone'" autocomplete="off" @submit.prevent="start">
         <p v-if="saved" class="increased" role="status">API 设置已保存，可以继续登录。</p>
-        <div v-if="status.loggedIn" class="existing">
-          <p>本机已有独立账号的登录记录，发送时会核实登录状态。</p>
-          <button type="button" class="link" :disabled="busy" @click="emit('useAccount')">使用独立账号</button>
-          <label class="replace"><input v-model="replace" type="checkbox" :disabled="busy"/>确认重新登录，成功后替换现有独立账号</label>
-        </div>
+        <template v-if="target">
+          <p>请登录原 Telegram 账号。重新登录会保留固定地址和冷却时间。</p>
+          <code>{{ target.address || '暂未绑定地址' }}</code>
+        </template>
         <label class="field">手机号
           <span class="input"><Smartphone :size="17"/>
             <input v-model.trim="phone" type="tel" maxlength="48" autocomplete="off" :disabled="busy" placeholder="包含国家码，例如 +86 138 0000 0000" required/>
           </span>
         </label>
-        <p class="hint">请使用自己的 Telegram 账号。此操作仅用于登录，不发送领币消息。</p>
+        <TelegramBindingFields v-if="!target" v-model:address="address" v-model:label="label" :addresses="addresses" :disabled="busy"/>
+        <p class="hint">此操作仅用于登录，不发送领币消息。</p>
         <button type="submit" class="primary wide" :disabled="!canSend || busy">
           <LoaderCircle v-if="busy" class="spin" :size="17"/><LogIn v-else :size="17"/>
           {{ busy ? '正在请求验证码…' : '发送验证码' }}
@@ -181,9 +188,8 @@ function verify() {
 .identity small { color: var(--muted); font-weight: 400; font-size: 12px; display: block; margin-top: 4px; }
 .field { display: grid; gap: 9px; margin-top: 18px; color: var(--label); font-size: 14px; font-weight: 550; }
 .input { gap: 10px; color: var(--muted); font-weight: 400; }
-.existing .link { margin: 8px 0 15px; }
-.replace { color: var(--label); font-size: 14px; display: flex; gap: 6px; align-items: center; }
-.replace input { flex: none; width: 16px; height: 16px; accent-color: var(--blue); }
+code { display: block; margin-top: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.modal-actions { flex-wrap: wrap; }
 .wide { margin-top: 22px; width: 100%; }
 .success { text-align: center; }
 .success svg { color: var(--green); }

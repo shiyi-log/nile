@@ -33,6 +33,7 @@ class Selection(_Record):
     asset: Literal["trx", "usdt", "both"]
     group: GroupId
     botAccount: int | None = Field(gt=0, lt=2**63)
+    accountId: int | None = Field(default=None, gt=0, lt=2**63)
     below: str | None = Field(max_length=80, pattern=r"^[0-9]+(\.[0-9]{1,6})?$")
 
     @field_validator("address")
@@ -40,6 +41,12 @@ class Selection(_Record):
     def public_address(cls, value: str) -> str:
         tron_address_to_hex(value)
         return value
+
+    @model_validator(mode="after")
+    def account_type(self) -> Self:
+        if self.botAccount is not None and self.accountId is not None:
+            raise ValueError("申请账号类型冲突")
+        return self
 
 
 class Transaction(_Record):
