@@ -1,0 +1,153 @@
+import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { api, type Balances } from './api'
+import { useFaucet } from './useFaucet'
+
+const addresses = ['T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm', 'TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q']
+const cool = { trx: 0, usdt: 0 }
+const preview = () => vi.advanceTimersByTimeAsync(150)
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+let unmount: (() => void) | undefined
+async function open() {
+  unmount?.()
+  let page!: ReturnType<typeof useFaucet>
+  const host = mount({
+    setup() {
+      page = useFaucet()
+      return () => null
+    },
+  })
+  unmount = () => host.unmount()
+  await preview()
+  return page
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1_800_000_000_000)
+  Object.assign(cool, { trx: 0, usdt: 0 })
+  vi.spyOn(api, 'state').mockResolvedValue({
+    addresses, standalone: false,
+    groups: [
+      { id: 'en', name: '英文群', url: 'https://example.com/en' },
+      { id: 'zh1', name: '中文 1 群', url: 'https://example.com/zh1' },
+      { id: 'zh2', name: '中文 2 群', url: 'https://example.com/zh2' },
+    ],
+    cooldowns: { nile: cool, shasta: { trx: 0, usdt: 0 } },
+  })
+  vi.spyOn(api, 'preview').mockImplementation(async data => ({ commands: [data.address] }))
+  vi.spyOn(api, 'cooldown').mockResolvedValue({ trx: 0, usdt: 0 })
+  vi.spyOn(api, 'schedule').mockResolvedValue({ job: null })
+  vi.spyOn(api, 'check').mockResolvedValue({ trx: '5', usdt: '6' })
+  vi.spyOn(api, 'preflight').mockResolvedValue({ message: '已就绪' })
+  vi.spyOn(api, 'claim').mockResolvedValue({ code: 0, status: 'skipped', lines: ['已跳过'] })
+})
+
+afterEach(() => {
+  unmount?.()
+  unmount = undefined
+  vi.useRealTimers()
+  sessionStorage.clear()
+})
+
+it('切换地址后，旧预览与旧余额晚到也不会覆盖新数据', async () => {
+  const oldPreview = deferred<{ commands: string[] }>()
+  const oldBalance = deferred<Balances>()
+  vi.mocked(api.preview).mockReturnValueOnce(oldPreview.promise)
+  vi.mocked(api.check).mockReturnValueOnce(oldBalance.promise)
+  const page = await open()
+  const firstCheck = page.check()
+  page.update({ address: addresses[1] })
+  await preview()
+  await page.check()
+  oldPreview.resolve({ commands: [addresses[0]] })
+  oldBalance.resolve({ trx: '1', usdt: '2' })
+  await firstCheck
+  expect(page.commands.value).toEqual([addresses[1]])
+  expect(page.amounts.value).toEqual({ trx: '5', usdt: '6' })
+})
+
+it('更改配置使旧确认失效，新确认锁定参数且只允许提交一次', async () => {
+  const page = await open()
+  await page.prepare()
+  const selected = { network: 'shasta', address: addresses[1], asset: 'trx', below: '0.01', botAccount: 2, group: 'zh2' } as const
+  page.update(selected)
+  await preview()
+  await page.submit()
+  expect(api.claim).not.toHaveBeenCalled()
+  await Promise.all([page.prepare(), page.prepare()])
+  expect(api.preflight).toHaveBeenCalledTimes(2)
+  expect(page.confirmation.value?.data).toEqual(selected)
+  await Promise.all([page.submit(), page.submit()])
+  expect(api.claim).toHaveBeenCalledExactlyOnceWith(selected)
+})
+
+it('切换领取群组使确认失效，保留余额和原有冷却', async () => {
+  const now = Date.now() / 1000
+  vi.mocked(api.cooldown).mockResolvedValue({ trx: now + 600, usdt: 0 })
+  const page = await open()
+  expect(page.selection.value.group).toBe('en')
+  await page.check()
+  await page.prepare()
+  page.update({ group: 'zh1' })
+  await preview()
+  await page.submit()
+  expect(api.claim).not.toHaveBeenCalled()
+  expect(page.amounts.value).toEqual({ trx: '5', usdt: '6' })
+  expect(page.remaining.value.trx).toBeGreaterThan(0)
+  await page.prepare()
+  expect(page.confirmation.value?.data.group).toBe('zh1')
+  await page.submit()
+  page.reset()
+  expect(page.selection.value.group).toBe('en')
+  expect(page.history.value[0].data.group).toBe('zh1')
+})
+
+it('没有群组字段的旧记录仍属于英文群', async () => {
+  sessionStorage.setItem('nile.operations.v1', JSON.stringify([{
+    data: { network: 'nile', address: addresses[0], asset: 'trx', botAccount: 1, below: null },
+    result: { code: 1, status: 'group_muted', lines: [] }, timestamp: 1,
+  }]))
+  const page = await open()
+  page.update({ group: 'zh2' })
+  expect(page.history.value[0].data.group).toBe('en')
+})
+
+it('双币领取仅在两币均冷却时停用，单币领取只检查选中币种', async () => {
+  const now = Date.now() / 1000
+  cool.trx = now + 10
+  cool.usdt = now + 2
+  const page = await open()
+  expect(page.cooling.value).toBe(true)
+  await page.prepare()
+  expect(api.preflight).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(page.remaining.value).toEqual({ trx: 8, usdt: 0 })
+  expect(page.cooling.value).toBe(false)
+  page.update({ asset: 'trx' })
+  expect(page.cooling.value).toBe(true)
+  page.update({ asset: 'usdt' })
+  expect(page.cooling.value).toBe(false)
+})
+
+it('提交断线后记录未确认，不自动重试，手动清理后重新加载无历史', async () => {
+  vi.mocked(api.claim).mockRejectedValue(new Error('连接中断'))
+  const page = await open()
+  await page.prepare()
+  await page.submit()
+  await vi.advanceTimersByTimeAsync(60000)
+  await page.submit()
+  expect(api.claim).toHaveBeenCalledTimes(1)
+  expect(page.latest.value?.result).toMatchObject({ status: 'uncertain', code: 3 })
+  const reloaded = await open()
+  expect(reloaded.history.value).toEqual([page.latest.value])
+  reloaded.clearHistory()
+  expect(reloaded.history.value).toEqual([])
+  expect((await open()).history.value).toEqual([])
+})

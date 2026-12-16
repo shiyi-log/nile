@@ -1,0 +1,233 @@
+"""网页领取流程仅使用模拟子进程和临时配置。"""
+
+from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import sys
+import time
+from threading import Event
+from unittest.mock import Mock
+
+from fastapi.testclient import TestClient
+import pytest
+
+from scripts import web
+
+
+ORIGIN = "http://localhost:2890"
+HEADERS = {"Origin": ORIGIN, "X-Nile-Client": "web"}
+FORM = {
+    "network": "nile", "address": "T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm", "asset": "both",
+    "below": None, "botAccount": 7, "confirmed": True,
+}
+INCREASED = "观察到余额增加 0.000001 TRX，来源未核实。"
+SKIPPED = "余额已达到阈值，跳过申请。"
+FAILED = "TRX Telegram 明确拒绝了本次群消息，未确认领币。"
+
+
+@pytest.fixture
+def runner(monkeypatch, tmp_path):
+    mock = Mock(return_value=subprocess.CompletedProcess([], 0, SKIPPED))
+    monkeypatch.setattr(subprocess, "run", mock)
+    monkeypatch.setattr(web.faucet, "STATE_DIR", tmp_path)
+    return mock
+
+
+@pytest.fixture
+def client(runner):
+    with TestClient(web.app, base_url=ORIGIN, headers=HEADERS) as session:
+        yield session
+
+
+@pytest.mark.parametrize("confirmed", [False, 1, "true", None])
+def test_confirmation_requires_explicit_true(client, runner, confirmed):
+    body = {**FORM, "confirmed": confirmed}
+    if confirmed is None:
+        del body["confirmed"]
+    response = client.post("/api/claim", json=body)
+    assert response.status_code == 422
+    assert "确认" in response.json()["detail"]
+    runner.assert_not_called()
+
+
+def test_claim_never_accepts_freeform_arguments(client, runner):
+    for changes in [
+        {"extra": "--claim"}, {"asset": "both", "below": "1"}, {"address": "--claim"},
+        {"network": "mainnet"}, {"botAccount": False},
+    ]:
+        assert client.post("/api/claim", json=FORM | changes).status_code == 422
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["botAccount", "below"])
+def test_claim_does_not_silently_default_account_or_condition(client, runner, field):
+    payload = FORM.copy()
+    del payload[field]
+    assert client.post("/api/claim", json=payload).status_code == 422
+    runner.assert_not_called()
+
+
+def test_standalone_needs_local_configuration(client, runner):
+    payload = {**FORM, "botAccount": None, "group": "zh2"}
+    assert client.post("/api/claim", json=payload).status_code == 409
+    runner.assert_not_called()
+    for name in ("telegram.key", "telegram.enc"):
+        (web.faucet.STATE_DIR / name).write_text("private-detail")
+    response = client.post("/api/claim", json=payload)
+    assert response.status_code == 200
+    command = runner.call_args.args[0]
+    assert "--bot-account" not in command and "private-detail" not in str(command)
+    assert command[command.index("--group") + 1] == "zh2"
+
+
+def test_scheduled_claim_local_only_until_due(client, runner, monkeypatch):
+    key = "c" * 64
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    stop = int(time.time()) + 120
+    (web.faucet.STATE_DIR / "nile-trx.until").write_text(str(stop))
+    assert client.get("/api/schedule").json() == {"job": None}
+    assert client.post("/api/schedule", json=FORM | {"confirmed": False}).status_code == 422
+    response = client.post("/api/schedule", json=FORM | {"group": "zh1"})
+    assert response.status_code == 200 and key not in response.text
+    job = response.json()["job"]
+    assert job["status"] == "pending" and job["botAccount"] == 7 and job["dueAt"] == stop + 60
+    assert job["group"] == "zh1"
+    assert web.faucet._account_key.call_args.args[0].group == "zh1"
+    assert client.post("/api/schedule", json=FORM).status_code == 409
+    assert client.post("/api/schedule/cancel", json={"id": "other"}).status_code == 409
+    assert client.get("/api/schedule").json()["job"] == job
+    web._run_due()
+    runner.assert_not_called()
+    monkeypatch.setattr(time, "time", lambda: stop + 61)
+    with web.CLAIM_LOCK:
+        web._run_due()
+    runner.assert_not_called()
+    web._run_due()
+    web._run_due()
+    runner.assert_called_once()
+    command = runner.call_args.args[0]
+    assert command[-2:] == ["--expected-account-key", key]
+    assert command[command.index("--group") + 1] == "zh1"
+    state = client.get("/api/schedule")
+    assert key not in state.text
+    assert state.json()["job"]["result"]["status"] == "skipped"
+    assert state.json()["job"]["status"] == "finished"
+    assert state.json()["job"]["group"] == "zh1"
+
+
+def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value="d" * 64))
+    path = web.faucet.STATE_DIR / "nile-usdt.until"
+    stop = int(time.time()) + 500
+    path.write_text(str(stop))
+    job = client.post("/api/schedule", json=FORM).json()["job"]
+    response = client.post("/api/schedule/cancel", json={"id": job["id"]})
+    assert response.json()["job"]["status"] == "cancelled"
+    assert path.read_text() == str(stop)
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize("changes", [{}, {"group": "en"}, {"group": "zh1"}, {"group": "zh2"}])
+def test_cli_arguments_and_process_isolation(client, runner, changes):
+    payload = {**FORM, "network": "shasta", "asset": "usdt", "below": "0.000001", **changes}
+    result = client.post("/api/claim", json=payload)
+    assert result.json() == {"code": 0, "status": "skipped", "lines": [SKIPPED]}
+    runner.assert_called_once()
+    assert runner.call_args.args[0] == [
+        sys.executable, "-IBu", str(web.faucet.APP_DIR / "scripts/testnet_faucet.py"),
+        "--network", "shasta", "--address", FORM["address"], "--asset", "usdt",
+        "--group", changes.get("group", "en"), "--claim", "--below", "0.000001", "--bot-account", "7",
+    ]
+    kwargs = runner.call_args.kwargs
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert not kwargs.get("shell")
+    assert kwargs["cwd"] == web.faucet.APP_DIR
+
+
+@pytest.mark.parametrize("group,label", [
+    ("en", "@TronOfficialDevelopersGroupEn"),
+    ("zh1", "TRON 中文开发者 1 群"),
+    ("zh2", "TRON 中文开发者 2 群"),
+])
+def test_group_receipts_and_unknown_group_are_filtered(client, runner, group, label):
+    lines = [
+        f"TRX 指令已发送至 {label}，等待余额变化。",
+        f"USDT 该账号未加入 {label}，未发送。",
+        f"USDT 请检查该账号是否已加入 {label} 并具有发言权限。",
+    ]
+    output = "\n".join([*lines, "TRX 指令已发送至 private-detail，等待余额变化。"])
+    runner.return_value = subprocess.CompletedProcess([], 1, output)
+    response = client.post("/api/claim", json=FORM | {"group": group})
+    assert response.json() == {"code": 1, "status": "failed", "lines": lines}
+
+
+@pytest.mark.parametrize("exit_code,line,code,status", [
+    (0, INCREASED, 0, "increased"),
+    (0, "TRX 仍在冷却，还剩 123 秒，本次未发送。", 0, "skipped"),
+    (0, "没有匹配到已知的提示", 3, "uncertain"),
+    (1, FAILED, 1, "failed"),
+    (1, "TRX 目标群邀请链接无效或已过期，未发送。", 1, "failed"),
+    (1, "TRX " + web.faucet.GROUP_CHECKS["username_required"], 1, "username_required"),
+    (1, "USDT " + web.faucet.GROUP_CHECKS["group_muted"], 1, "group_muted"),
+    (1, "TRX Action: Muted", 1, "failed"),
+    (1, "TRX " + web.faucet.SEND_DENIALS["user_banned_in_channel"], 1, "restricted"),
+    (1, "USDT " + web.faucet.SEND_DENIALS["chat_restricted"], 1, "failed"),
+    (1, "USDT " + web.faucet.SEND_DENIALS["chat_send_plain_forbidden"], 1, "failed"),
+    (1, "USDT Telegram 限流，请等待 120 秒。", 1, "failed"),
+    (3, "USDT 尚未确认余额增加，请用 --check 复查余额或查看群回复。", 3, "uncertain"),
+    (-9, "异常退出", 3, "uncertain"),
+])
+def test_outcomes_do_not_expose_unexpected_cli_logs(client, runner, exit_code, line, code, status):
+    runner.return_value = subprocess.CompletedProcess([], exit_code, f"private-detail\n{line}\nTRX private-detail")
+    response = client.post("/api/claim", json=FORM)
+    data = response.json()
+    assert (data["code"], data["status"]) == (code, status)
+    assert "private-detail" not in response.text
+    assert data["lines"]
+    if line == "TRX Action: Muted":
+        assert line not in data["lines"]
+    elif exit_code == code and exit_code in (0, 1):
+        assert line in data["lines"]
+
+
+def test_mute_keeps_other_coin_result(client, runner):
+    blocked = "USDT " + web.faucet.GROUP_CHECKS["group_muted"]
+    runner.return_value = subprocess.CompletedProcess([], 1, f"{blocked}\nprivate-detail\n{INCREASED}")
+    result = client.post("/api/claim", json=FORM).json()
+    assert result == {"code": 1, "status": "group_muted", "lines": [blocked, INCREASED]}
+    runner.assert_called_once()
+
+
+@pytest.mark.parametrize("error,status", [
+    (subprocess.TimeoutExpired("private-detail", 360), "uncertain"),
+    (OSError("private-detail"), "failed"),
+])
+def test_no_retry_on_process_error(client, runner, error, status):
+    runner.side_effect = error
+    result = client.post("/api/claim", json=FORM)
+    runner.assert_called_once()
+    assert result.json()["status"] == status
+    assert "private-detail" not in result.text
+    assert not web.CLAIM_LOCK.locked()
+
+
+def test_reject_overlapping_requests_until_first_result(client, runner):
+    started = Event()
+    release = Event()
+
+    def delayed(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=5)
+        return subprocess.CompletedProcess([], 0, INCREASED)
+
+    runner.side_effect = delayed
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(client.post, "/api/claim", json=FORM)
+        try:
+            assert started.wait(timeout=5)
+            assert client.post("/api/claim", json=FORM).status_code == 409
+            assert client.post("/api/check", json={}).status_code == 422
+        finally:
+            release.set()
+        assert first.result().json()["status"] == "increased"
+    runner.assert_called_once()
+    assert not web.CLAIM_LOCK.locked()

@@ -1,0 +1,25 @@
+[project]
+name = "nile-faucet"
+version = "0.1.0"
+description = "TRON Nile 和 Shasta 测试币申请与余额查询"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=50,<51",
+    "fastapi>=0.161,<1",
+    "telethon>=1.42,<2",
+    "uvicorn>=0.33,<1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.2",
+    "pytest>=9,<10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.fastapi]
+entrypoint = "scripts.web:app"

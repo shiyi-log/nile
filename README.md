@@ -1,0 +1,162 @@
+# Nile Faucet · TRON 测试网水龙头
+
+通过本地网页或命令行，在 **Nile 和 Shasta** 上查询 TRX 和测试 USDT 余额、预览 Telegram 领取指令，或在确认后向开发者群申请测试币。两个入口共用本地冷却记录，支持单币余额阈值和双币申请。网页还支持单次预约。
+
+本项目是非官方客户端，仅支持测试网。**请只提供钱包公开地址，切勿输入钱包私钥或助记词。** 申请还需使用有群发言权限的 Telegram 个人账号。 测试币由群内水龙头发放，Telegram 发送成功和链上到账需要分别核对。
+
+## 快速开始
+
+在 macOS 或 Linux 上安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)。仓库通过 `.python-version` 选用 Python 3.14。命令行无需 Node.js。
+
+```bash
+git clone https://github.com/shiyi-log/nile.git
+cd nile
+uv sync --locked
+# 用合成地址离线预览，未登录也能运行。请勿向示例地址转账。
+./faucet.sh --network nile --asset both --address T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm
+```
+
+| 操作 | 所需配置 | 对外影响 |
+| --- | --- | --- |
+| [预览指令](#命令行) | 测试网公开地址 | 离线生成命令 |
+| [查询余额](#命令行) | 公开地址和 `--check` | 将地址发给所选测试网节点 |
+| [申请测试币](#申请测试币) | 已登录的 Telegram 个人账号、目标群发言权限和 `--claim` | 公开发送账号和收款地址 |
+| [预约一次](#冷却后自动领取) | 运行本地网页、在冷却期内确认预约 | 到期时尝试在选定群组申请一次 |
+
+其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。独立使用无需额外的 Bot 项目或本地钱包文件。
+
+## 独立网页
+
+在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。按 Ctrl+C 可停止服务。
+
+```bash
+./web.sh
+```
+
+网页与接口只监听 `127.0.0.1:2250`。服务没有设置网页登录，请只在个人电脑上使用，不要转发到公网或局域网。若已安装 macOS LocalPortManager，请先登记本目录和 2250 端口，把项目编号单独写入根目录的 `.portctl-project`。其他环境直接运行即可。
+
+- **水龙头**默认选择 Nile、地址簿第一条地址、个人账号 1、英文开发者群和双币领取。更换配置时生成指令预览并检查本地冷却记录，可以逐条复制。点击「查询余额」会把公开地址发送给选定测试网的节点。
+- **领取群组**可切换至中文 1 群或中文 2 群。点「打开群组」可在 Telegram 中查看所选群，用发送账号手动加入。切换群组不会重置冷却，也不会改变已有预约或历史记录中的群组。重置表单后恢复英文群。
+- **地址簿**从 `../pem/nile/addresses.txt` 读取公开地址，每行一个，按文件顺序编号。可以按编号或地址搜索。无清单时可手动输入地址。请勿粘贴私钥或助记词。
+- **申请测试币**会先检查本地账号配置。请核对弹窗里的网络、账号、群组和指令。点击「确认发送」会立即调用领取脚本。发送后会公开个人账号与接收地址。群权限和实际额度由 Telegram 与水龙头决定。页面显示的「可申请」只代表本地冷却已结束。
+- **操作记录**保留当前标签页最近 50 次申请的参数和结果，使用浏览器的 `sessionStorage` 存储。清空记录不会重置冷却时间。提交后如果刷新或关闭页面，后台操作可能仍会继续，结果可能没有写入当前标签页。请先核对群消息及余额，避免重复提交。
+
+### 冷却后自动领取
+
+选中的币种仍有冷却时间时，点击「冷却后自动领取」，核对账号、群组、网络、地址、币种、条件和预计执行时间，再点击「确认预约」。预约使用确认时选定的群组，旧版未记录群组的预约仍发往英文群。本机同时只保留一个待执行的预约。预约只执行一次，不会每天重复。单币按该币种的冷却时间计算，双币按较晚的时间计算，均预留 60 秒。
+
+预约写入 `~/.config/heyue-testnet-faucet/scheduled-claim.json`。关闭浏览器不会取消预约。请保持电脑唤醒、联网并运行 `./web.sh`。服务每隔约 5 秒检查一次，重启后会读取原预约。超过预约时间 4 小时仍未启动则过期。可在首页点击「取消预约」并确认取消，清空操作记录不会取消预约。
+
+执行前会重新核对账号和冷却时间，换号后不会改用新账号。因临时禁言、发送失败、执行中断或结果不明而结束时，不自动重发。首页展示最近一次预约状态及结果，新预约会替换上次已结束的记录。若在其他设备或 Telegram 中手动申请过，请先核对群回复，必要时取消原预约。
+
+### 账号登录与 API 设置
+
+首次使用可从 [Telegram 开发者平台](https://my.telegram.org/apps) 获取自己的 API ID 和 API Hash。顶部的「API 设置」和「账号登录」管理水龙头自己的 Telegram 个人账号。已接入相邻 Bot 项目的用户也可以点「发送账号」选择记录编号。
+
+1. 在「API 设置」填写自己的 Telegram API ID 和 API Hash，点「保存设置」。页面仅显示已保存 ID 的掩码。更新后的配置用于下次网页登录，当前登录保持不变。
+2. 在「账号登录」填写带国家码的手机号，点「发送验证码」。在 5 分钟内完成验证码和可能需要的两步验证。如果本机已经有独立账号，需要先确认替换，新账号登录成功后才会覆盖旧的本地登录。
+3. 登录成功后点「使用独立账号」，再核对领取设置中的发送账号。已有的命令行登录也能在网页中选用。
+
+API 设置和独立登录分别加密存放在 `~/.config/heyue-testnet-faucet/telegram-api.enc`、`telegram.enc`。同目录的 `telegram.key` 用于解密，请保护整个目录。网页不会把手机号、验证码、密码、API Hash 或会话写进操作记录。验证过程中关闭弹窗可取消本次登录。
+
+### 识别发言限制
+
+「指令预览」按 TRX 领取、USDT 领取标出单条指令。双币领取需要两条消息，分别复制时只会复制命令与地址。若发送时遇到 Telegram 明确拒绝，停止后续发送并撤销被拒指令的本地冷却。已发送的另一币种仍按原规则处理。
+
+申请前请给个人账号设置公开用户名（`@username`），只填写昵称无法通过本机发送检查。若看到 Group Help 提示 “please set up a username” 和 “Action: Muted”，请在 Telegram 设置里添加用户名，然后从申请结果或操作记录返回当时的群组，在发给自己的提示下点击「Done」并确认权限已恢复。
+
+独立账号和本机 Bot 账号都在确认发送后、每条指令发出前检查[用户名](https://core.telegram.org/constructor/username)和 Telegram 返回的[本人群权限](https://core.telegram.org/constructor/channel)。检查接受已启用的备用用户名，忽略已过期的禁言、仅限媒体的限制和全群默认权限。脚本不会修改用户名、点击验证按钮或读取群聊记录。它无法预知管理员在发出消息后才采取的动作。
+
+Group Help 的禁言提示和 TronFAQ 的发放回复可能同时出现。即使原消息被删除，已发送的申请仍可能到账。请先「查询余额」，不要仅凭群消息判断成功或重复申请。
+
+| 发送前检查或发送阶段返回值 | 页面提示 |
+| --- | --- |
+| `username_required` | 需要设置 Telegram 用户名，本条未发送 |
+| `group_muted` | 当前群组发言受限，本条未发送，可打开目标群组核对管理员提示 |
+| `USER_BANNED_IN_CHANNEL` | 账号公开群发言受限，可在 Telegram 中查看账号限制详情 |
+| `CHAT_RESTRICTED` | 账号在当前群组发言受限 |
+| `CHAT_SEND_PLAIN_FORBIDDEN` | 当前群组不允许发送文字消息 |
+| `CHAT_WRITE_FORBIDDEN` 或旧版 Bot 的 `write_denied` | 普通拒发，无法仅凭该结果判断是否为账号限制 |
+
+参见 [Telegram 发送消息接口](https://core.telegram.org/method/messages.sendMessage)和 [Telegram Desktop 的提示映射](https://github.com/telegramdesktop/tdesktop/blob/dev/Telegram/SourceFiles/apiwrap.cpp#L576-L587)。出现公开群发言限制时，可在结果或操作记录中点击「查看限制详情」打开 Telegram 的 [@SpamBot](https://t.me/SpamBot)。本地预检无法核实群发言权限，出现限制后不会自动重发。使用 Bot 项目时，需要该项目的领币命令返回细分的原因。
+
+### 开发和验证
+
+前端源码在 `frontend/src`，使用 Vue 3、TypeScript 和 Vite。修改前端后需重新构建并刷新页面。FastAPI 从 `frontend/dist` 提供静态资源及同源接口，无需另开前端端口。
+
+```bash
+cd frontend
+pnpm install --frozen-lockfile
+pnpm test
+pnpm build
+# 以下浏览器测试需要先启动本地服务，首次使用时安装 Chromium。
+pnpm exec playwright install chromium
+pnpm test:e2e
+```
+
+浏览器测试会拦截所有业务接口，使用模拟地址和节点响应，覆盖桌面与手机布局，不会实际领币。
+
+## 命令行
+
+通过 `./faucet.sh` 启动 `scripts/testnet_faucet.py`，脚本单次执行后退出，默认只预览。
+
+在项目根目录运行。将下面的占位符替换为自己的测试网公开地址。查询会把地址发送给所选测试网节点，无需登录 Telegram。
+
+```bash
+ADDR='<你的测试网公开地址>'
+./faucet.sh --network nile --address "$ADDR" --asset both
+./faucet.sh --network nile --address "$ADDR" --asset both --check
+```
+
+无参数调用 `./faucet.sh` 需要自行准备 `../pem/nile/address.txt`，文件中只放一条公开地址，脚本以该地址离线预览双币申请。传入参数后不会读取该文件。也可以用 `.venv/bin/python -m scripts.testnet_faucet` 传入相同参数。
+
+## 使用个人账号
+
+**独立登录**可在交互式终端执行 `./faucet.sh --login`，按提示完成 Telegram 个人账号登录。之后省略 `--bot-account`。请保护好本地配置目录，密钥和加密的会话文件都放在其中。
+
+**可选的 Bot 集成**使用相邻 `../bot` 项目的个人账号记录编号。下例中的 `1` 是示例编号。预检只检查本地记录和配置，不连接 Telegram，也不能确认群发言权限。
+
+```bash
+./faucet.sh --bot-account 1 --network nile --address "$ADDR" --asset both
+```
+
+该模式需要 `../bot/.venv/bin/python`、Bot 的 `request_testnet_tokens` 管理命令和 Bot 自己的 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` 配置。账号和会话由 Bot 项目管理，无需复制到本目录。
+
+## 申请测试币
+
+网页和命令行使用相同的 [TRON 官方开发者群列表](https://cn.developers.tron.network/docs/online-technical-support)。预览与实际申请使用相同的 `--group` 选项。
+
+| 命令行选项 | Telegram 群组 |
+| --- | --- |
+| `--group en`（默认） | [TRON 英文开发者群](https://t.me/TronOfficialDevelopersGroupEn) |
+| `--group zh1` | [TRON 中文开发者 1 群](https://t.me/+C2AxlIxQr5Q0ZjRl) |
+| `--group zh2` | [TRON 中文开发者 2 群](https://t.me/+ki9p_5GV2dUwYWQ9) |
+
+**只有加上 `--claim` 才会尝试发送。** 发送后，所选群成员可以看到个人账号和测试地址。请先确认账号已入群、可以发言，并核实地址用途。地址校验无法区分主网和测试网。发送前通过 [Telegram 邀请检查](https://core.telegram.org/method/messages.checkChatInvite)核对中文群成员身份。未加入、邀请无效或已过期时停止，不会自动加群、换群、签名或广播交易。使用 Bot 账号申请中文群时，Bot 项目的领币命令也需支持 `--group`。
+
+```bash
+# 用独立账号向英文群申请，先离线预览。
+./faucet.sh --network nile --address "$ADDR" --asset both --group en
+# 确认后单独执行下行，会公开发送两条申请指令。
+./faucet.sh --network nile --address "$ADDR" --asset both --group en --claim
+```
+
+- 单币使用 `--asset trx` 或 `--asset usdt`，默认 TRX。加上 `--below 100` 可在该币余额低于 100 时才申请。
+- `--asset both` 会先查询两种余额，再按 TRX、USDT 顺序向同一地址分别申请。遇到拒发、限流或发送结果不明时停止后续发送。双币模式不能指定 `--below`。
+- 依据 [TRON 官方文档中的 TronFAQBot 规则](https://developers.tron.network/docs/getting-testnet-tokens-on-tron)，每个网络中的各币种分开计额。本机按 Telegram 账号、网络和币种记录 24 小时冷却。更换接收地址或切换同一账号的登录入口不会重置。手动在群内申请的记录不会自动同步。明确拒发时撤销该次冷却，结果不明时保留含网络超时余量的冷却，限流遵守 Telegram 返回的等待时间。
+- 两种登录方式共用 `~/.config/heyue-testnet-faucet/` 目录中的锁和冷却记录。账号标识以摘要保存。旧版记录缺少账号信息，在到期前继续按原范围生效。Bot 项目需支持 `--cooldown-key` 和 `--expected-account-key`，无法核对账号时不发送。
+- 收到消息编号后，脚本在约 90 秒内观察余额变化。余额增加无法证明来源。返回 `3` 时请查看群回复或用 `--check` 复查，避免重复发送。
+
+退出码 `0` 表示操作完成或按条件跳过，`1` 表示运行失败或明确拒发，`2` 表示参数错误，`3` 表示发送结果或余额增加未确认。
+
+## 离线测试
+
+```bash
+uv run --locked pytest -q
+```
+
+测试使用模拟节点和 Telegram 客户端，在临时目录中验证登录、冷却和双币流程，无需外部账号或钱包文件。
+
+## 许可证
+
+源码采用 [MIT 许可证](LICENSE)。TRON、Tether 和 Telegram 等商标及标识归各自权利人所有。

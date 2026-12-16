@@ -1,0 +1,189 @@
+"""单次预约领取。只保存时间、公开参数、账号指纹和经过筛选的结果。"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import secrets
+import time
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from scripts import testnet_faucet as faucet
+from scripts.faucet_groups import DEFAULT_GROUP, GroupId
+from scripts.web_claim import ClaimResult, run_claim
+
+GRACE_SECONDS = 4 * 60 * 60
+
+
+class _Job(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    network: Literal["nile", "shasta"]
+    address: str
+    asset: Literal["trx", "usdt", "both"]
+    # 旧版预约只会发到英文群。新预约保存确认时的群组，执行时不读取页面选择。
+    group: GroupId = DEFAULT_GROUP
+    botAccount: int | None = Field(gt=0, lt=2**63)
+    below: str | None = Field(max_length=80)
+    dueAt: int = Field(gt=0)
+    status: Literal["pending", "running", "finished", "cancelled", "expired"] = "pending"
+    result: ClaimResult | None = None
+    accountKey: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+
+    @model_validator(mode="after")
+    def validate_job(self) -> Self:
+        # 从磁盘恢复时也核验参数，损坏的记录不能触发领取。
+        faucet.tron_address_to_hex(self.address)
+        if self.below is not None:
+            if self.asset == "both":
+                raise ValueError("双币模式不支持阈值")
+            try:
+                faucet._threshold(self.below)
+            except argparse.ArgumentTypeError as error:
+                raise ValueError("阈值无效") from error
+        if (self.status == "finished") != (self.result is not None):
+            raise ValueError("预约状态和结果不匹配")
+        return self
+
+    def public(self) -> dict:
+        data = self.model_dump(mode="json", exclude={"accountKey"})
+        if self.result and any(self.accountKey in line for line in self.result.lines):
+            data["result"] = _unknown().model_dump(mode="json")
+        return data
+
+
+def _path() -> Path:
+    return faucet.STATE_DIR / "scheduled-claim.json"
+
+
+def _read() -> _Job | None:
+    try:
+        path = _path()
+        if faucet.STATE_DIR.is_symlink() or path.is_symlink():
+            raise ValueError("预约路径无效")
+        return _Job.model_validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise faucet.FaucetError("无法读取预约记录，请检查本地配置。") from None
+
+
+def _store(job: _Job) -> dict:
+    try:
+        faucet._save(_path(), job.model_dump_json())
+    except OSError:
+        raise faucet.FaucetError("预约状态保存失败，请核实本地记录后再操作。") from None
+    return job.public()
+
+
+def public_state() -> dict | None:
+    job = _read()
+    return job.public() if job else None
+
+
+def reserve(
+    *, network: str, address: str, asset: str, bot_account: int | None, below: str | None,
+    group: GroupId = DEFAULT_GROUP,
+) -> dict:
+    with faucet._locked():
+        previous = _read()
+        if previous and previous.status in ("pending", "running"):
+            raise faucet.FaucetError("已有待执行或执行中的预约，不能覆盖。")
+        assets = ("trx", "usdt") if asset == "both" else (asset,)
+        item = argparse.Namespace(
+            network=network, address=address, asset=assets[0], bot_account=bot_account, group=group,
+        )
+        try:
+            key = faucet._account_key(item)
+            until = max(
+                max(faucet._until(faucet._cooldown(network, coin, key)), faucet._shared_until(network, coin))
+                for coin in assets
+            )
+            if until <= time.time():
+                raise faucet.FaucetError("所选币种当前没有冷却，无需预约。")
+            job = _Job(
+                id=secrets.token_hex(16), network=network, address=address, asset=asset, group=group,
+                botAccount=bot_account, below=below, dueAt=until + 60, accountKey=key,
+            )
+        except (OSError, ValueError):
+            raise faucet.FaucetError("无法核实预约参数、账号或冷却记录。") from None
+        return _store(job)
+
+
+def cancel(job_id: str) -> dict:
+    with faucet._locked():
+        job = _read()
+        if job is None or job.id != job_id or job.status != "pending":
+            raise faucet.FaucetError("只能取消当前待执行的预约，请刷新状态。")
+        job.status = "cancelled"
+        return _store(job)
+
+
+def _eligible(job: _Job, job_id: str | None) -> bool:
+    if job_id is not None and job.id != job_id:
+        return False
+    return job.status == "running" or (job.status == "pending" and time.time() >= job.dueAt)
+
+
+def _unknown() -> ClaimResult:
+    return ClaimResult(
+        code=3, status="uncertain", lines=["预约执行中断，结果未确认。请核实群消息和余额，不会自动重发。"],
+    )
+
+
+def _finish(job: _Job, result: ClaimResult) -> dict:
+    job.status = "finished"
+    job.result = result
+    return _store(job)
+
+
+def run_due(job_id: str | None = None) -> dict | None:
+    """由外部调度器轮询，单个预约至多启动一次领取进程。"""
+    previous = _read()
+    if previous is None or not _eligible(previous, job_id):
+        return previous.public() if previous else None
+
+    # 脚本子进程需要自行获取水龙头锁。专用执行锁贯穿整个任务，进程中断后由系统释放。
+    try:
+        fd = os.open(faucet.STATE_DIR / "scheduled-claim.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise faucet.FaucetError("无法打开预约执行锁，请检查本地配置。") from None
+    with os.fdopen(fd, "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return public_state()
+
+        with faucet._locked():
+            # 上一次读取后，用户可能已经取消了旧任务并创建了另一条预约。
+            job = _read()
+            if job is None or not _eligible(job, previous.id):
+                return job.public() if job else None
+            if job.status == "running":
+                # 能获取执行锁却残留 running，说明先前执行者已退出，不能再发。
+                return _finish(job, _unknown())
+            if time.time() > job.dueAt + GRACE_SECONDS:
+                job.status = "expired"
+                return _store(job)
+            job.status = "running"
+            _store(job)
+
+        # 只有持执行锁的进程能更改 running，领取和登录占用水龙头锁时仍可写回结果。
+        result = _unknown()
+        try:
+            report = run_claim(
+                network=job.network, address=job.address, asset=job.asset, bot_account=job.botAccount,
+                below=job.below, group=job.group, expected_account_key=job.accountKey,
+            )
+            result = ClaimResult.model_validate(report)
+        except Exception:
+            # 不能从异常推断消息未发出，也不向浏览器透传错误详情。
+            pass
+        finally:
+            state = _finish(job, result)
+        return state

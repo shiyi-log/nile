@@ -1,0 +1,487 @@
+import { expect, test, type Page } from '@playwright/test'
+import type { ScheduledJob } from '../src/api'
+
+const addresses = ['T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm', 'TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q']
+const groups = [
+  { id: 'en', name: 'TRON 英文开发者群', url: 'https://t.me/TronOfficialDevelopersGroupEn' },
+  { id: 'zh1', name: 'TRON 中文开发者 1 群', url: 'https://t.me/+C2AxlIxQr5Q0ZjRl' },
+  { id: 'zh2', name: 'TRON 中文开发者 2 群', url: 'https://t.me/+ki9p_5GV2dUwYWQ9' },
+] as const
+const denied = 'Telegram 明确拒绝了本次群消息，未确认领币。'
+const restricted = 'TRX Telegram 已限制此账号在公开群组发言（USER_BANNED_IN_CHANNEL）。请在 Telegram 中查看账号限制详情。'
+const increased = '观察到余额增加 12 TRX，来源未核实。'
+const outcomes = {
+  failed: { code: 1, lines: [denied] },
+  increased: { code: 0, lines: [increased] },
+  restricted: { code: 1, lines: [restricted] },
+  username_required: {
+    code: 1,
+    lines: ['TRX 未发送。请先在 Telegram 设置中添加用户名（@username）。如已被 Group Help 禁言，设置后请返回群内点击「Done」。'],
+  },
+  group_muted: {
+    code: 1,
+    lines: [increased, 'USDT 未发送。当前账号在目标群组无法发言。如 Group Help 提示缺少用户名，请先设置用户名，再回群点击「Done」。'],
+  },
+}
+// 测试使用保留的虚构号码，所有请求均在浏览器内完成。
+const account = {
+  apiId: '424242', apiHash: 'a'.repeat(32), phone: '+12025550123',
+  code: '34567', password: 'fixture-password', flow: 'fixture-flow',
+}
+
+type FaucetOptions = {
+  configured?: boolean
+  cooldowns?: Record<number, Record<string, { trx: number; usdt: number }>>
+}
+
+async function openFaucet(
+  page: Page,
+  outcome: keyof typeof outcomes = 'failed',
+  { configured = false, cooldowns = {} }: FaucetOptions = {},
+) {
+  const calls = {
+    preview: [] as unknown[],
+    check: [] as unknown[], preflight: [] as unknown[], claim: [] as unknown[], cooldown: [] as unknown[],
+    schedule: [] as unknown[], cancel: [] as unknown[],
+    telegram: [] as { action: string; data: unknown }[],
+  }
+  let loggedIn = false
+  let job: ScheduledJob | null = null
+  const status = () => ({ configured, loggedIn, apiIdHint: configured ? '****42' : null })
+  // 导航前即拦截整个浏览器上下文。只有本地页面和静态资源能访问服务。
+  await page.context().route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin !== 'http://127.0.0.1:2250') return route.abort()
+    if (!url.pathname.startsWith('/api/')) {
+      return request.method() === 'GET' ? route.continue() : route.abort()
+    }
+    if (url.pathname === '/api/state' && request.method() === 'GET') {
+      return route.fulfill({ json: {
+        addresses,
+        cooldowns: { nile: { trx: 0, usdt: 0 }, shasta: { trx: 0, usdt: 0 } },
+        group: 'TronOfficialDevelopersGroupEn',
+        groups,
+        standalone: loggedIn,
+      } })
+    }
+    if (url.pathname === '/api/telegram/status' && request.method() === 'GET') {
+      return route.fulfill({ json: status() })
+    }
+    if (url.pathname === '/api/schedule' && request.method() === 'GET') {
+      return route.fulfill({ json: { job } })
+    }
+    if (request.method() !== 'POST' || request.headers()['x-nile-client'] !== 'web') {
+      return route.fulfill({ status: 403, json: { detail: '客户端请求头不正确' } })
+    }
+    const data = request.postDataJSON()
+    if (url.pathname.startsWith('/api/telegram/')) {
+      calls.telegram.push({ action: url.pathname.slice('/api/telegram/'.length), data })
+    }
+    switch (url.pathname) {
+      case '/api/telegram/settings':
+        configured = true
+        return route.fulfill({ json: status() })
+      case '/api/telegram/start':
+        return route.fulfill({ json: { flow: account.flow, step: 'code' } })
+      case '/api/telegram/verify':
+        return route.fulfill({ json: { step: 'password' } })
+      case '/api/telegram/password':
+        loggedIn = true
+        return route.fulfill({ json: { step: 'done' } })
+      case '/api/telegram/cancel':
+        return route.fulfill({ json: { ok: true } })
+      case '/api/preview': {
+        calls.preview.push(data)
+        const commands = []
+        if (data.asset !== 'usdt') commands.push('!' + data.network + ' ' + data.address)
+        if (data.asset !== 'trx') commands.push('!' + data.network + '_usdt ' + data.address)
+        return route.fulfill({ json: { commands } })
+      }
+      case '/api/check':
+        calls.check.push(data)
+        return route.fulfill({ json: { trx: '123.45', usdt: '67.89' } })
+      case '/api/cooldown':
+        calls.cooldown.push(data)
+        return route.fulfill({ json: cooldowns[data.botAccount]?.[data.network] ?? { trx: 0, usdt: 0 } })
+      case '/api/schedule': {
+        calls.schedule.push(data)
+        if (data.confirmed !== true || job?.status === 'pending') {
+          return route.fulfill({ status: 409, json: { detail: '未确认预约或已有预约' } })
+        }
+        const { network, address, asset, botAccount, below, group } = data
+        const until = cooldowns[botAccount]?.[network]
+        job = {
+          id: 'fixture-job', network, address, asset, botAccount, below, group,
+          dueAt: Math.max(until?.trx ?? 0, until?.usdt ?? 0) + 60, status: 'pending', result: null,
+        }
+        return route.fulfill({ json: { job } })
+      }
+      case '/api/schedule/cancel':
+        calls.cancel.push(data)
+        if (job?.status !== 'pending' || data.id !== job.id) {
+          return route.fulfill({ status: 409, json: { detail: '此预约无法取消' } })
+        }
+        job = { ...job, status: 'cancelled' }
+        return route.fulfill({ json: { job } })
+      case '/api/preflight':
+        calls.preflight.push(data)
+        return route.fulfill({ json: { message: data.botAccount === null
+          ? '独立账号的本地状态为已登录' : '个人账号 #' + data.botAccount + ' 的本地状态为已登录' } })
+      case '/api/claim':
+        calls.claim.push(data)
+        return route.fulfill({ json: { ...outcomes[outcome], status: outcome } })
+      default:
+        return route.abort()
+    }
+  })
+  await page.goto('/')
+  await expect(page.getByLabel('接收地址', { exact: true })).toHaveValue(addresses[0])
+  await expect(page.getByText(/!nile_usdt/).first()).toBeVisible()
+  return calls
+}
+
+async function openConfirmation(page: Page) {
+  await page.getByRole('button', { name: '申请测试币' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: '确认发送' })).toBeEnabled()
+  return dialog
+}
+
+test('双币预览不发送，查询后切换网络清除旧余额并更新指令', async ({ page }) => {
+  const calls = await openFaucet(page)
+  await expect(page.getByRole('button', { name: '双币领取' })).toHaveAttribute('aria-pressed', 'true')
+  const preview = page.locator('section').filter({ has: page.getByRole('heading', { name: '指令预览' }) })
+  await expect(preview.getByText('TRX 领取', { exact: true })).toBeVisible()
+  await expect(preview.getByText('USDT 领取', { exact: true })).toBeVisible()
+  expect(calls.check).toHaveLength(0)
+  await page.getByRole('button', { name: '查询余额' }).click()
+  await expect(page.getByText(/123\.45/).first()).toBeVisible()
+  await expect(page.getByText(/67\.89/).first()).toBeVisible()
+  expect(calls.check).toEqual([{ network: 'nile', address: addresses[0] }])
+  await page.getByLabel('测试网络').selectOption('shasta')
+  await expect(page.getByText(/!shasta_usdt/).first()).toBeVisible()
+  await expect(page.getByLabel('接收地址', { exact: true })).toHaveValue(addresses[0])
+  await expect(page.getByText(/123\.45/)).toHaveCount(0)
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('搜索编号切换地址，取消确认不会发出申请', async ({ page }) => {
+  const calls = await openFaucet(page)
+  await page.getByRole('button', { name: '选择地址' }).click()
+  const chooser = page.getByRole('dialog')
+  await chooser.getByPlaceholder('搜索编号或地址').fill('002')
+  await expect(chooser.getByRole('button', { name: /001/ })).toHaveCount(0)
+  await chooser.getByRole('button', { name: /002/ }).click()
+  await expect(page.getByLabel('接收地址', { exact: true })).toHaveValue(addresses[1])
+  const dialog = await openConfirmation(page)
+  expect(calls.preflight).toEqual([expect.objectContaining({ address: addresses[1], asset: 'both' })])
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toBeHidden()
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('双币冷却按账号与网络独立计算，换地址和刷新后仍保留', async ({ page }) => {
+  const until = Math.floor(Date.now() / 1000) + 24 * 60 * 60
+  const calls = await openFaucet(page, 'failed', { cooldowns: { 1: { nile: { trx: until, usdt: until } } } })
+  const cooling = page.getByRole('button', { name: '当前币种冷却中', exact: true })
+
+  async function expectAccountCooldown(botAccount: number, network: string, address: string) {
+    await expect.poll(() => calls.cooldown.at(-1)).toMatchObject({
+      botAccount, network, address, asset: 'both',
+    })
+    if (botAccount === 1 && network === 'nile') {
+      await expect(cooling).toBeDisabled()
+    } else {
+      await expect(page.getByRole('button', { name: '申请测试币' })).toBeEnabled()
+    }
+  }
+
+  async function selectSender(id: number) {
+    await page.getByRole('button', { name: '设置发送账号' }).click()
+    const settings = page.getByRole('dialog')
+    await settings.getByRole('textbox').fill(String(id))
+    await settings.getByRole('button', { name: '保存设置' }).click()
+  }
+
+  await expectAccountCooldown(1, 'nile', addresses[0])
+  await page.getByLabel('接收地址', { exact: true }).fill(addresses[1])
+  await expectAccountCooldown(1, 'nile', addresses[1])
+  await page.getByLabel('测试网络').selectOption('shasta')
+  await expectAccountCooldown(1, 'shasta', addresses[1])
+  await page.getByLabel('测试网络').selectOption('nile')
+  await expectAccountCooldown(1, 'nile', addresses[1])
+  await selectSender(3)
+  await expectAccountCooldown(3, 'nile', addresses[1])
+  await selectSender(1)
+  await expectAccountCooldown(1, 'nile', addresses[1])
+  await page.reload()
+  await expectAccountCooldown(1, 'nile', addresses[0])
+  expect(calls.preflight).toHaveLength(0)
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('同一账号的 Nile TRX 冷却时，USDT 和双币模式仍可申请', async ({ page }) => {
+  const until = Math.floor(Date.now() / 1000) + 24 * 60 * 60
+  const calls = await openFaucet(page, 'failed', { cooldowns: { 1: { nile: { trx: until, usdt: 0 } } } })
+  const apply = page.getByRole('button', { name: '申请测试币' })
+  await expect(apply).toBeEnabled()
+  await page.getByRole('button', { name: 'TRX 领取', exact: true }).click()
+  await expect(page.getByRole('button', { name: '当前币种冷却中', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'USDT 领取', exact: true }).click()
+  await expect(apply).toBeEnabled()
+  await page.getByRole('button', { name: '双币领取' }).click()
+  await expect(apply).toBeEnabled()
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('中文群预约保留原群组，刷新后只预约一次，确认取消前不撤销也不立即领取', async ({ page }) => {
+  const until = Math.floor(Date.now() / 1000) + 86400
+  const calls = await openFaucet(page, 'failed', { cooldowns: { 1: { nile: { trx: until, usdt: until } } } })
+  const dialog = page.getByRole('dialog')
+  const group = page.getByRole('combobox', { name: '领取群组' })
+  await expect(page.getByRole('button', { name: '当前币种冷却中' })).toBeDisabled()
+  await group.selectOption('zh1')
+  await page.getByRole('button', { name: '冷却后自动领取', exact: true }).click()
+  const submit = dialog.getByRole('button', { name: '确认预约' })
+  await expect(submit).toBeEnabled()
+  await expect(dialog).toContainText(groups[1].name)
+  expect(calls.preflight).toEqual([expect.objectContaining({ group: 'zh1' })])
+  expect(calls.schedule).toHaveLength(0)
+  await submit.click()
+  const scheduled = page.getByRole('region', { name: '领取预约' })
+  await expect(scheduled).toContainText('待执行')
+  await expect(scheduled).toContainText(addresses[0])
+  await expect(scheduled).toContainText('个人账号 #1')
+  await expect(scheduled).toContainText('Nile · TRX + USDT')
+  await expect(scheduled).toContainText('只执行一次')
+  await expect(scheduled.locator('time')).toHaveAttribute('datetime', new Date((until + 60) * 1000).toISOString())
+  await group.selectOption('zh2')
+  await expect(scheduled).toContainText(groups[1].name)
+  await page.reload()
+  await expect(scheduled).toContainText('待执行')
+  await expect(scheduled).toContainText(groups[1].name)
+  expect(calls.schedule).toEqual([expect.objectContaining({
+    network: 'nile', address: addresses[0], asset: 'both', botAccount: 1, group: 'zh1', confirmed: true,
+  })])
+  const cancel = scheduled.getByRole('button', { name: '取消预约', exact: true })
+  await cancel.click()
+  await dialog.getByRole('button', { name: '保留预约' }).click()
+  await expect(cancel).toBeVisible()
+  expect(calls.cancel).toHaveLength(0)
+  await cancel.click()
+  await dialog.getByRole('button', { name: '确认取消' }).click()
+  await expect(scheduled).toBeHidden()
+  expect(calls.cancel).toEqual([{ id: 'fixture-job' }])
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('双币申请经确认只提交一次，并显示 Telegram 的拒绝信息', async ({ page }) => {
+  const calls = await openFaucet(page)
+  const dialog = await openConfirmation(page)
+  expect(calls.claim).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认发送' }).click()
+  await expect(page.getByText(denied, { exact: false }).first()).toBeVisible()
+  await expect(page.getByText(/账号公开群发言受限/)).toHaveCount(0)
+  expect(calls.claim).toEqual([expect.objectContaining({
+    network: 'nile', address: addresses[0], asset: 'both', botAccount: 1, group: 'en', confirmed: true,
+  })])
+})
+
+test('切换中文领取群同步预览并只向确认的群申请，重置后记录仍指向原群', async ({ page }) => {
+  const calls = await openFaucet(page, 'group_muted')
+  const group = page.getByRole('combobox', { name: '领取群组' })
+  const preview = page.locator('section').filter({ has: page.getByRole('heading', { name: '指令预览' }) })
+  await expect(group).toHaveValue('en')
+  for (const target of groups.slice(1)) {
+    await group.selectOption({ label: target.name })
+    await expect(preview.getByRole('link')).toHaveAttribute('href', target.url)
+    await expect.poll(() => calls.preview.at(-1)).toMatchObject({ group: target.id, asset: 'both' })
+    await expect.poll(() => calls.cooldown.at(-1)).toMatchObject({ group: target.id, botAccount: 1 })
+  }
+  expect(calls.preflight).toHaveLength(0)
+  const dialog = await openConfirmation(page)
+  await expect(dialog).toContainText(groups[2].name)
+  expect(calls.preflight).toEqual([expect.objectContaining({ group: 'zh2' })])
+  expect(calls.claim).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认发送' }).click()
+  const link = page.getByRole('link', { name: '打开目标群组' })
+  await expect(link).toHaveAttribute('href', groups[2].url)
+  expect(calls.claim).toEqual([expect.objectContaining({ group: 'zh2', confirmed: true })])
+  await page.getByRole('button', { name: '重置' }).click()
+  await expect(group).toHaveValue('en')
+  await expect(preview.getByRole('link')).toHaveAttribute('href', groups[0].url)
+  await page.getByRole('link', { name: '操作记录' }).click()
+  await page.reload()
+  await page.getByText('当前群组发言受限', { exact: true }).click()
+  await expect(page.getByText(groups[2].name, { exact: false })).toBeVisible()
+  await expect(link).toHaveAttribute('href', groups[2].url)
+})
+
+test('公开群发言限制在结果和本次会话记录里独立显示', async ({ page }) => {
+  const calls = await openFaucet(page, 'restricted')
+  const dialog = await openConfirmation(page)
+  await dialog.getByRole('button', {name: '确认发送'}).click()
+  await expect(page.getByText('账号公开群发言受限')).toBeVisible()
+  await expect(page.getByText(restricted)).toBeVisible()
+  await expect(page.getByRole('link', {name: '查看限制详情'})).toHaveAttribute('href', 'https://t.me/SpamBot')
+  await page.getByRole('link', {name: '操作记录'}).click()
+  await page.getByText('账号公开群发言受限').click()
+  await expect(page.getByText(restricted)).toBeVisible()
+  await expect(page.getByRole('link', {name: '查看限制详情'})).toBeVisible()
+  expect(calls.claim).toHaveLength(1)
+})
+
+for (const [status, title] of [
+  ['username_required', '需要设置 Telegram 用户名'],
+  ['group_muted', '当前群组发言受限'],
+] as const) {
+  test(`${title}时，主页和操作记录均保留各币种结果并引导返回目标群组`, async ({ page }) => {
+    const calls = await openFaucet(page, status)
+    const dialog = await openConfirmation(page)
+    await expect(dialog).toContainText('用户名')
+    await dialog.getByRole('button', { name: '确认发送' }).click()
+
+    async function expectGroupResult() {
+      await expect(page.getByText(title, { exact: true })).toBeVisible()
+      for (const line of outcomes[status].lines) {
+        await expect(page.getByText(line, { exact: true })).toBeVisible()
+      }
+      const link = page.getByRole('link', { name: '打开目标群组' })
+      await expect(link).toBeVisible()
+      await expect(link).toHaveAttribute('href', 'https://t.me/TronOfficialDevelopersGroupEn')
+      await expect(page.getByRole('link', { name: '查看限制详情' })).toHaveCount(0)
+      await expect(page.locator('a[href="https://t.me/SpamBot"]')).toHaveCount(0)
+    }
+
+    await expectGroupResult()
+    await page.getByRole('link', { name: '操作记录' }).click()
+    await expect(page.getByRole('heading', { name: '申请记录' })).toBeVisible()
+    await page.getByText(title, { exact: true }).click()
+    await expectGroupResult()
+    expect(calls.claim).toHaveLength(1)
+  })
+}
+
+test('单币选择同步更新预览和申请，结果显示余额变化', async ({ page }) => {
+  const calls = await openFaucet(page, 'increased')
+  const trx = page.getByRole('button', { name: 'TRX 领取', exact: true })
+  await trx.click()
+  await expect(trx).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText(/!nile_usdt/)).toHaveCount(0)
+  await expect(page.getByText(/!nile/).first()).toBeVisible()
+  const dialog = await openConfirmation(page)
+  await dialog.getByRole('button', { name: '确认发送' }).click()
+  await expect(page.getByText(increased, { exact: false }).first()).toBeVisible()
+  expect(calls.claim).toEqual([expect.objectContaining({ asset: 'trx', confirmed: true })])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('设置个人账号和余额阈值，确认时核对参数，历史仅在当前会话保留', async ({ page }) => {
+  const calls = await openFaucet(page)
+  await page.getByRole('button', { name: '设置发送账号' }).click()
+  const settings = page.getByRole('dialog')
+  await settings.getByRole('textbox').fill('0')
+  await expect(settings.getByRole('button', {name: '保存设置'})).toBeDisabled()
+  await settings.getByRole('textbox').fill('3')
+  await settings.getByRole('button', {name: '保存设置'}).click()
+  await page.getByRole('button', {name: 'USDT 领取', exact: true}).click()
+  await page.getByPlaceholder('不限制余额').fill('12.5')
+  const dialog = await openConfirmation(page)
+  await expect(dialog.getByText('余额低于 12.5 USDT')).toBeVisible()
+  await dialog.getByRole('button', {name: '确认发送'}).click()
+  await expect(page.getByText(denied)).toBeVisible()
+  expect(calls.claim).toEqual([expect.objectContaining({botAccount: 3, below: '12.5', asset: 'usdt'})])
+  await page.getByRole('link', {name: '操作记录'}).click()
+  await page.reload()
+  await page.getByText('申请失败').click()
+  await expect(page.getByText(denied)).toBeVisible()
+  await page.getByRole('button', {name: '清空记录'}).click()
+  await page.getByRole('button', {name: '确认清空'}).click()
+  await expect(page.getByText(/本次会话还没有申请记录/)).toBeVisible()
+})
+
+test('地址簿选择并复制完整指令，手动输入无效地址时禁用发送', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {value: {
+      writeText: async (text: string) => { document.body.dataset.copied = text },
+    }})
+  })
+  const calls = await openFaucet(page)
+  await page.getByRole('link', {name:'地址簿'}).click()
+  await page.getByRole('button', {name: /#002/}).click()
+  await expect(page.getByLabel('接收地址', {exact: true})).toHaveValue(addresses[1])
+  await page.getByRole('button', {name:'复制 !nile_usdt 指令'}).click()
+  await expect(page.locator('body')).toHaveAttribute('data-copied', '!nile_usdt ' + addresses[1])
+  await page.getByLabel('接收地址', {exact: true}).fill('无效地址')
+  await expect(page.getByRole('button', {name:'申请测试币'})).toBeDisabled()
+  await expect(page.getByRole('alert')).toContainText('公开地址')
+  await page.getByRole('button', {name:'重置'}).click()
+  await expect(page.getByLabel('接收地址', {exact: true})).toHaveValue(addresses[0])
+  expect(calls.claim).toHaveLength(0)
+  expect(calls.preflight).toHaveLength(0)
+})
+
+async function expectNoAccountStorage(page: Page) {
+  const stored = await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))
+  for (const value of Object.values(account)) expect(stored).not.toContain(value)
+}
+
+test('首次登录可补充 API 设置，完成两步验证后明确切换为独立账号', async ({ page }) => {
+  const calls = await openFaucet(page)
+  const dialog = page.getByRole('dialog')
+  const sender = page.getByRole('button', { name: '设置发送账号' })
+  await expect(sender).toContainText('个人账号 #1')
+  await page.getByRole('combobox', { name: '领取群组' }).selectOption('zh1')
+  await page.getByRole('button', { name: '账号登录', exact: true }).click()
+  await dialog.getByRole('button', { name: '去设置 API' }).click()
+  await dialog.getByLabel('API ID').fill(account.apiId)
+  await dialog.getByLabel('API Hash').fill(account.apiHash)
+  await dialog.getByRole('button', { name: '保存设置' }).click()
+  await dialog.getByLabel('手机号').fill(account.phone)
+  await dialog.getByRole('button', { name: '发送验证码' }).click()
+  await dialog.getByLabel('验证码').fill(account.code)
+  await dialog.getByRole('button', { name: '下一步' }).click()
+  await dialog.getByLabel('两步验证密码').fill(account.password)
+  await expectNoAccountStorage(page)
+  await dialog.getByRole('button', { name: '确认登录' }).click()
+  await expect(dialog.getByText(/登录成功/).first()).toBeVisible()
+  expect(calls.telegram).toEqual([
+    { action: 'settings', data: { apiId: account.apiId, apiHash: account.apiHash } },
+    { action: 'start', data: { phone: account.phone, replace: false } },
+    { action: 'verify', data: { flow: account.flow, code: account.code } },
+    { action: 'password', data: { flow: account.flow, password: account.password } },
+  ])
+  await dialog.getByRole('button', { name: '使用独立账号' }).click()
+  await expect(sender).toContainText('独立账号')
+  const confirm = await openConfirmation(page)
+  await expect(confirm.getByText('独立账号', { exact: true })).toBeVisible()
+  await expect(confirm).toContainText(groups[1].name)
+  await confirm.getByRole('button', { name: '取消' }).click()
+  await expect(confirm).toBeHidden()
+  expect(calls.preflight).toEqual([expect.objectContaining({ botAccount: null, group: 'zh1' })])
+  expect(calls.claim).toHaveLength(0)
+  await expectNoAccountStorage(page)
+})
+
+test('顶部 API 设置不回填密钥，关闭验证码窗口取消流程并保留原发送账号', async ({ page }) => {
+  const calls = await openFaucet(page, 'failed', { configured: true })
+  const dialog = page.getByRole('dialog')
+  await page.getByRole('button', { name: 'API 设置', exact: true }).click()
+  await expect(dialog.getByLabel('API Hash')).toHaveValue('')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByRole('button', { name: '账号登录', exact: true }).click()
+  await dialog.getByLabel('手机号').fill(account.phone)
+  await dialog.getByRole('button', { name: '发送验证码' }).click()
+  await dialog.getByLabel('验证码').fill(account.code)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => calls.telegram).toEqual([
+    { action: 'start', data: { phone: account.phone, replace: false } },
+    { action: 'cancel', data: { flow: account.flow } },
+  ])
+  await expect(page.getByRole('button', { name: '设置发送账号' })).toContainText('个人账号 #1')
+  await expectNoAccountStorage(page)
+  expect(calls.claim).toHaveLength(0)
+  expect(calls.preflight).toHaveLength(0)
+})

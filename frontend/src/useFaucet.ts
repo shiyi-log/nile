@@ -1,0 +1,265 @@
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { api, coins, message, type Balances, type Coin, type RequestData, type Result, type ScheduledJob, type State } from './api'
+
+const historyStorageName = 'nile.operations.v1'
+const defaultGroup = 'en'
+export type Entry = {
+  timestamp: number
+  data: RequestData
+  result: Result
+}
+
+function readHistory(): Entry[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(historyStorageName) || '[]')
+    if (Array.isArray(saved)) {
+      // 旧版只支持英文群，不能用表单当前选择来解释历史记录。
+      return saved.filter(item => item?.data && Array.isArray(item?.result?.lines))
+        .map(item => ({ ...item, data: { group: defaultGroup, ...item.data } }))
+    }
+  } catch { /* 浏览器禁用存储时只保留当前页面内的记录。 */ }
+  return []
+}
+
+function usePreview(selection: () => RequestData) {
+  const commands = shallowRef<string[]>([])
+  const issue = shallowRef('')
+  watch(selection, (data, _, cleanup) => {
+    commands.value = []
+    issue.value = ''
+    if (!data.address) return
+    if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(data.address)) {
+      issue.value = '请输入以 T 开头的 34 位 TRON 公开地址。'
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api.preview(data, controller.signal)
+        if (!controller.signal.aborted) commands.value = result.commands
+      } catch (error) {
+        if (!controller.signal.aborted) issue.value = message(error)
+      }
+    }, 120)
+    cleanup(() => { clearTimeout(timer); controller.abort() })
+  }, { immediate: true, flush: 'sync' })
+  return { commands, issue }
+}
+
+function useBalance(selection: () => RequestData) {
+  const amounts = shallowRef<Balances>()
+  const balanceIssue = shallowRef('')
+  const checking = shallowRef(false)
+  let controller: AbortController | undefined
+  function resetBalance() {
+    controller?.abort()
+    checking.value = false
+    amounts.value = undefined
+    balanceIssue.value = ''
+  }
+  watch([() => selection().network, () => selection().address], resetBalance, { flush: 'sync' })
+  onBeforeUnmount(() => controller?.abort())
+
+  async function check() {
+    if (checking.value) return
+    resetBalance()
+    checking.value = true
+    const { network, address } = selection()
+    controller = new AbortController()
+    const signal = controller.signal
+    try {
+      const data = await api.check({ network, address }, signal)
+      if (!signal.aborted) amounts.value = data
+    } catch (error) {
+      if (!signal.aborted) balanceIssue.value = message(error)
+    } finally {
+      if (!signal.aborted) checking.value = false
+    }
+  }
+  return { amounts, checking, balanceIssue, check, resetBalance }
+}
+
+export function useFaucet() {
+  const settings = shallowRef<State>()
+  const serviceError = shallowRef('')
+  const now = shallowRef(Math.floor(Date.now() / 1000))
+  const addressList = computed(() => settings.value?.addresses ?? [])
+  const initial = (): RequestData => ({
+    network: 'nile', group: defaultGroup, address: addressList.value[0] ?? '', asset: 'both', botAccount: 1, below: null,
+  })
+  const selection = shallowRef<RequestData>(initial())
+  const groups = computed(() => settings.value?.groups ?? [])
+  const groupById = computed(() => new Map(groups.value.map(group => [group.id, group])))
+  const preview = usePreview(() => selection.value)
+  const balance = useBalance(() => selection.value)
+  const history = shallowRef(readHistory())
+  const latest = shallowRef<Entry>()
+  const busy = shallowRef<'preflight' | 'claim' | 'schedule' | ''>('')
+  const warning = shallowRef('')
+  const confirmation = shallowRef<{ data: RequestData; message: string; commands: string[]; dueAt?: number }>()
+  const job = shallowRef<ScheduledJob | null>(null)
+  const scheduled = computed(() => job.value?.status === 'pending' || job.value?.status === 'running')
+  let jobVersion = 0
+  const accountUntil = shallowRef<Record<Coin, number>>()
+  const cooldownIssue = shallowRef('')
+  // 先完成地址校验。切换账号时取消旧请求，避免异步回包覆盖当前账号的倒计时。
+  watch([preview.commands, settings], async ([commands, state], _, cleanup) => {
+    if (!commands.length || !state) {
+      accountUntil.value = undefined
+      cooldownIssue.value = ''
+      return
+    }
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    try {
+      const result = await api.cooldown(selection.value, controller.signal)
+      if (controller.signal.aborted) return
+      accountUntil.value = result
+      now.value = Math.floor(Date.now() / 1000)
+      cooldownIssue.value = ''
+    } catch (error) {
+      if (controller.signal.aborted) return
+      accountUntil.value = undefined
+      cooldownIssue.value = message(error)
+    }
+  }, { flush: 'sync' })
+  const remaining = computed(() => {
+    const until = settings.value?.cooldowns[selection.value.network]
+    const seconds = (coin: Coin) => Math.max(0, Math.max(until?.[coin] ?? 0, accountUntil.value?.[coin] ?? 0) - now.value)
+    return {
+      trx: seconds('trx'),
+      usdt: seconds('usdt'),
+    }
+  })
+  const cooling = computed(() => coins.every(c => {
+    const asset = selection.value.asset
+    return (asset !== 'both' && asset !== c) || remaining.value[c] > 0
+  }))
+  const usable = computed(() => !!settings.value && !serviceError.value && !!preview.commands.value.length)
+  const canApply = computed(() => usable.value && !!accountUntil.value && groupById.value.has(selection.value.group))
+  const dueAt = computed(() => {
+    const asset = selection.value.asset
+    const wait = asset === 'both' ? Math.max(remaining.value.trx, remaining.value.usdt) : remaining.value[asset]
+    return wait && !scheduled.value ? now.value + wait + 60 : undefined
+  })
+  const canConfirm = computed(() => {
+    if (!canApply.value || !confirmation.value) return false
+    return confirmation.value.dueAt ? confirmation.value.dueAt === dueAt.value : !cooling.value
+  })
+  let loading = false
+  async function refresh() {
+    if (loading) return
+    loading = true
+    try {
+      const version = jobVersion
+      const [state, schedule] = await Promise.all([api.state(), api.schedule()])
+      if (jobVersion === version) job.value = schedule.job
+      const firstLoad = !settings.value
+      settings.value = state
+      if (firstLoad && !selection.value.address) update({ address: state.addresses[0] ?? '' })
+      now.value = Math.floor(Date.now() / 1000)
+      serviceError.value = ''
+    } catch (error) {
+      serviceError.value = message(error)
+    } finally {
+      loading = false
+    }
+  }
+
+  function update(patch: Partial<RequestData>) {
+    if (busy.value) return
+    warning.value = ''
+    latest.value = undefined
+    confirmation.value = undefined
+    selection.value = { ...selection.value, ...patch }
+  }
+
+  function reset() {
+    update(initial())
+    balance.resetBalance()
+  }
+
+  function save(entries: Entry[]) {
+    history.value = entries
+    try { sessionStorage.setItem(historyStorageName, JSON.stringify(entries)) } catch { /* 隐私模式下保留内存记录。 */ }
+  }
+
+  async function prepare(reserve = false) {
+    if (!canApply.value || busy.value || confirmation.value || (reserve ? !dueAt.value : cooling.value)) return
+    warning.value = ''
+    latest.value = undefined
+    busy.value = 'preflight'
+    const data = selection.value
+    try {
+      const result = await api.preflight(data)
+      if (canApply.value && (reserve ? dueAt.value : !cooling.value)) {
+        confirmation.value = { data, message: result.message, commands: preview.commands.value, dueAt: reserve ? dueAt.value : undefined }
+      }
+    } catch (error) {
+      warning.value = message(error)
+    } finally {
+      busy.value = ''
+    }
+  }
+
+  async function changeSchedule(action: () => Promise<{ job: ScheduledJob }>) {
+    if (busy.value) return
+    warning.value = ''
+    busy.value = 'schedule'
+    try {
+      const response = await action()
+      jobVersion++
+      job.value = response.job
+    } catch (error) {
+      warning.value = message(error)
+      void refresh()
+    } finally {
+      busy.value = ''
+    }
+  }
+
+  function cancelSchedule(id: string) {
+    if (job.value?.status === 'pending' && job.value.id === id) {
+      return changeSchedule(() => api.cancelSchedule(id))
+    }
+  }
+
+  async function submit() {
+    const pending = confirmation.value
+    if (!pending || busy.value || pending.data !== selection.value || !canConfirm.value) return
+    confirmation.value = undefined
+    if (pending.dueAt) {
+      await changeSchedule(() => api.reserve(pending.data))
+      return
+    }
+    busy.value = 'claim'
+    balance.resetBalance()
+    let result: Result
+    try {
+      result = await api.claim(pending.data)
+    } catch (error) {
+      result = { code: 3, status: 'uncertain', lines: [message(error), '请检查群消息和余额，避免重复发送。'] }
+    }
+    latest.value = { timestamp: Date.now(), data: pending.data, result }
+    save([latest.value, ...history.value].slice(0, 50))
+    accountUntil.value = undefined
+    busy.value = ''
+    void refresh()
+  }
+
+  let tick: number
+  let poll: number
+  onMounted(() => {
+    void refresh()
+    tick = window.setInterval(() => { now.value = Math.floor(Date.now() / 1000) }, 1000)
+    poll = window.setInterval(() => { if (!document.hidden) void refresh() }, 30000)
+  })
+  onBeforeUnmount(() => { clearInterval(tick); clearInterval(poll) })
+
+  return {
+    settings, serviceError, addressList, groups, groupById, selection, ...preview, ...balance, warning, usable, canApply, cooldownIssue, busy,
+    remaining, cooling, confirmation, latest, history, refresh, reset, update, prepare, submit,
+    job, dueAt, canConfirm, cancelSchedule,
+    clearHistory: () => { save([]); latest.value = undefined },
+  }
+}
