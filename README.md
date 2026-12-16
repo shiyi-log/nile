@@ -25,6 +25,28 @@ uv sync --locked
 
 其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。独立使用无需额外的 Bot 项目或本地钱包文件。
 
+## 本机 Docker 部署
+
+在项目根目录使用 Docker Compose，镜像构建时会安装 Python 依赖并编译网页。宿主机无需安装 uv、Node.js 或 pnpm。容器默认使用水龙头独立账号，未接入相邻的 Bot 项目。
+
+启动前先停止原有的网页进程，确认没有正在进行的登录或领取。容器会读写当前用户的 `~/.config/heyue-testnet-faucet`，包括独立账号、冷却与预约。**启动时会检查已确认的预约**。每个状态目录只运行一个实例。
+
+```bash
+# 使用当前用户的身份读写已有状态，首次使用时创建私有目录。
+(umask 077 && mkdir -p "$HOME/.config/heyue-testnet-faucet")
+export NILE_UID="$(id -u)" NILE_GID="$(id -g)"
+docker compose config --quiet
+docker compose up -d --build --wait web
+docker compose ps
+```
+
+打开 [本机网页](http://127.0.0.1:2250/)。端口仅发布至宿主机回环地址，容器按 `unless-stopped` 策略重启。用 `docker compose stop web` 停止服务，`docker compose start web` 恢复运行。切回宿主机的 `./web.sh` 前先停止容器。
+
+- 可以把 `NILE_UID` 和 `NILE_GID` 的实际数字写入项目根目录的 `.env`，此后无需每次导出。该文件不会提交或打进镜像。
+- 默认可手动输入公开地址。要复用已有的 `../pem/nile/addresses.txt`，在启动前于 `.env` 加入 `COMPOSE_FILE=compose.yaml:compose.address-book.yaml`。仅挂载这一份只读文件，钱包目录保持隔离。
+- 本机专用的代理、网络等设置可写到未跟踪的 `compose.local.yaml`，将其追加到 `COMPOSE_FILE` 中，用冒号分隔。更改配置后运行 `docker compose up -d --wait web`。
+- macOS 与容器间的文件锁可能彼此独立。Docker 运行期间请将登录、领取及预约操作统一放在容器内，避免和宿主机脚本同时写入。命令行可用 `docker compose exec web ./faucet.sh` 并附上网络、地址、币种等参数。例如离线预览可执行 `docker compose exec web ./faucet.sh --network nile --asset both --address T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm`。
+
 ## 独立网页
 
 在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。按 Ctrl+C 可停止服务。

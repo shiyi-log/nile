@@ -52,8 +52,19 @@ beforeEach(() => {
 afterEach(() => {
   unmount?.()
   unmount = undefined
+  vi.unstubAllEnvs()
   vi.useRealTimers()
   sessionStorage.clear()
+})
+
+it('Docker 构建在首次加载和重置时均使用独立账号', async () => {
+  vi.stubEnv('VITE_DEFAULT_ACCOUNT', 'standalone')
+  const page = await open()
+  expect(page.selection.value.botAccount).toBeNull()
+  expect(api.cooldown).toHaveBeenCalledWith(expect.objectContaining({ botAccount: null }), expect.anything())
+  page.update({ botAccount: 2 })
+  page.reset()
+  expect(page.selection.value.botAccount).toBeNull()
 })
 
 it('切换地址后，旧预览与旧余额晚到也不会覆盖新数据', async () => {

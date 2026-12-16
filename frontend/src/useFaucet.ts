@@ -85,7 +85,8 @@ export function useFaucet() {
   const now = shallowRef(Math.floor(Date.now() / 1000))
   const addressList = computed(() => settings.value?.addresses ?? [])
   const initial = (): RequestData => ({
-    network: 'nile', group: defaultGroup, address: addressList.value[0] ?? '', asset: 'both', botAccount: 1, below: null,
+    network: 'nile', group: defaultGroup, address: addressList.value[0] ?? '', asset: 'both', below: null,
+    botAccount: import.meta.env.VITE_DEFAULT_ACCOUNT === 'standalone' ? null : 1,
   })
   const selection = shallowRef<RequestData>(initial())
   const groups = computed(() => settings.value?.groups ?? [])

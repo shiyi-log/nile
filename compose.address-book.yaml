@@ -1,0 +1,10 @@
+services:
+  web:
+    volumes:
+      # 仅挂载公开地址清单，钱包和口令留在宿主机。
+      - type: bind
+        source: ../pem/nile/addresses.txt
+        target: /srv/pem/nile/addresses.txt
+        read_only: true
+        bind:
+          create_host_path: false
