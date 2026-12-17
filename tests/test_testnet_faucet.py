@@ -442,6 +442,17 @@ def test_cli_adds_new_login_and_relogin_preserves_fixed_address(signed_in, monke
     assert telegram_accounts.profile(1)[2] == 202
 
 
+def test_shared_cooldown_skips_without_resolving_sender_identity(provider, bot_project, monkeypatch, capsys):
+    until = int(faucet.time.time()) + 600
+    faucet.STATE_DIR.mkdir(mode=0o700)
+    (faucet.STATE_DIR / "telegram.until").write_text(str(until))
+    bot_project.side_effect = AssertionError("共享冷却中不查询 Bot 身份")
+    assert faucet.main([*NILE, "--bot-account", "7", "--claim"]) == 0
+    assert "冷却" in capsys.readouterr().out
+    bot_project.assert_not_called()
+    assert not list(faucet.STATE_DIR.glob("account-nile-trx-*.until"))
+
+
 def test_bot_send_and_shared_cooldown(bot_project, provider, monkeypatch, capsys):
     bot_project.return_value.stdout = b'{"status":"sent"}'
     monkeypatch.setattr(faucet.time, "sleep", lambda _: None)

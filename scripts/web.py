@@ -238,14 +238,23 @@ class LocalState(BaseModel):
 
 def _accounts() -> list[LocalAccount]:
     # 仅返回本地编号、备注、公开地址与两个网络的冷却时间。
+    records = telegram_accounts.list_accounts()
+    cooldown_keys = telegram_accounts.account_cooldown_keys()
+    shared = {
+        chain: {coin: faucet._shared_until(chain, coin) for coin in ("trx", "usdt")}
+        for chain in NETWORK_ENDPOINTS
+    }
     return [
         LocalAccount(**account, cooldowns={
-            chain: faucet.account_cooldowns(argparse.Namespace(
-                network=chain, bot_account=None, account_id=account["id"], address=account["address"],
-            ))
+            chain: {
+                coin: max(until, faucet._until(faucet._cooldown(
+                    chain, coin, cooldown_keys[account["id"]],
+                )))
+                for coin, until in shared[chain].items()
+            }
             for chain in NETWORK_ENDPOINTS
         })
-        for account in telegram_accounts.list_accounts()
+        for account in records
     ]
 
 

@@ -152,6 +152,17 @@ def profile(account_id: int | None = None) -> tuple[int, str, int, str]:
     return item.api_id, item.api_hash, item.user_id, item.session
 
 
+def account_cooldown_keys() -> dict[int, str]:
+    """一次解密取得当前账号的冷却索引，仅供 API 进程内部计算使用。"""
+    try:
+        return {
+            account.id: faucet._identity(account.user_id)
+            for account in _records().values()
+        }
+    except (OSError, ValueError, TypeError, ValidationError, json.JSONDecodeError):
+        raise faucet.FaucetError("无法读取本机 Telegram 账号配置。") from None
+
+
 def _write(records: dict[int, _Account]) -> None:
     faucet.STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if faucet.STATE_DIR.is_symlink() or faucet.STATE_DIR.stat().st_uid != os.getuid():

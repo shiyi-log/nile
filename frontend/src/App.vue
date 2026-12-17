@@ -190,7 +190,8 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <template v-else-if="tab.id === 'history'">
         <ScheduledClaim v-if="job" :job="job" :group="groupById.get(job.group)" :busy="!!busy" read-only/>
         <OperationHistory :entries="history" :group-by-id="groupById" :issue="historyIssue"
-          :loading="loadingHistory" :clearing="clearingHistory" @clear="clearHistory" @refresh="refreshHistory"/>
+          :accounts="settings?.accounts ?? []" :loading="loadingHistory" :clearing="clearingHistory"
+          @clear="clearHistory" @refresh="refreshHistory"/>
       </template>
       <TelegramAccounts v-else :accounts="settings?.accounts ?? []" :addresses="addressList"
         :selected="selection.botAccount === null ? selection.accountId : null" :now="now" :network="selection.network"

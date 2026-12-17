@@ -487,6 +487,11 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
         account_key = None
         for item in items:
             try:
+                # 旧版共享冷却仍优先生效，跳过时不需要读取当前账号或预检 Bot。
+                until = _shared_until(item.network, item.asset)
+                if until:
+                    _announce(item, f"{item.asset.upper()} 仍在冷却，还剩 {max(1, until - int(time.time()))} 秒，本次未发送。")
+                    continue
                 account_key = account_key or _account_key(item)
                 if item.expected_account_key is not None and account_key != item.expected_account_key:
                     raise FaucetError("发送账号已更换，已停止预约，本次未发送。")
@@ -498,7 +503,7 @@ def _run(items: list[argparse.Namespace], client: TronReadonlyClient) -> int:
                     from scripts import telegram_accounts
                     telegram_accounts.require_address_for_identity(account_key, item.address)
                 cooldown = _cooldown(item.network, item.asset, account_key)
-                until = max(_shared_until(item.network, item.asset), _until(cooldown))
+                until = _until(cooldown)
                 if until:
                     _announce(item, f"{item.asset.upper()} 仍在冷却，还剩 {max(1, until - int(time.time()))} 秒，本次未发送。")
                     continue

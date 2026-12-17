@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { CircleCheck, History, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { shallowRef } from 'vue'
-import { networks, assets, sender, statuses, type FaucetGroup, type GroupId } from '../api'
+import { networks, assets, sender, statuses, type FaucetGroup, type GroupId, type TelegramAccount } from '../api'
 import type { Entry } from '../useOperationHistory'
 import ClaimDetails from './ClaimDetails.vue'
 import HistoryTransactions from './HistoryTransactions.vue'
 import ModalPanel from './ModalPanel.vue'
 
-defineProps<{
+const props = defineProps<{
   entries: Entry[]
   groupById: ReadonlyMap<GroupId, FaucetGroup>
+  accounts: TelegramAccount[]
   issue: string
   loading: boolean
   clearing: boolean
@@ -17,6 +18,10 @@ defineProps<{
 const emit = defineEmits<{ clear: [snapshot: Entry[]]; refresh: [] }>()
 const snapshot = shallowRef<Entry[]>()
 const sources = { web: '网页', cli: '命令行', scheduled: '定时任务', backfill: '命令行', session: '仅当前标签页' }
+function senderLabel(entry: Entry) {
+  return sender(entry.data.botAccount, entry.data.accountId,
+    props.accounts.find(account => account.id === entry.data.accountId)?.label)
+}
 
 function confirmClear() {
   if (!snapshot.value) return
@@ -57,7 +62,7 @@ function confirmClear() {
           <span v-else :class="entry.result.status">{{ statuses[entry.result.status] }}</span>
         </summary>
         <div class="log">
-          {{ sender(entry.data.botAccount) }} {{ entry.data.below ? ' · 余额低于 ' + entry.data.below : '' }}
+        {{ senderLabel(entry) }} {{ entry.data.below ? ' · 余额低于 ' + entry.data.below : '' }}
           <span v-if="groupById.has(entry.data.group)"> · {{ groupById.get(entry.data.group)?.name }}</span>
           <ClaimDetails :result="entry.result" :group="groupById.get(entry.data.group)"/>
         </div>

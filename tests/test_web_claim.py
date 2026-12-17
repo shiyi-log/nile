@@ -130,6 +130,22 @@ def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
     runner.assert_not_called()
 
 
+def test_bot_schedule_does_not_lock_unrelated_independent_account_address(client, runner, monkeypatch):
+    from scripts import telegram_accounts
+
+    key = "c" * 64
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    monkeypatch.setattr(telegram_accounts, "require_address_for_identity", Mock())
+    (web.faucet.STATE_DIR / "nile-trx.until").write_text(str(int(time.time()) + 3600))
+    request = {
+        **FORM, "group": "zh1", "dueAt": int(time.time()) + 3600 + 60,
+    }
+    response = client.post("/api/schedule", json=request)
+    assert response.status_code == 200
+    job = response.json()["job"]
+    assert job["botAccount"] == 7 and job["accountId"] is None
+
+
 @pytest.mark.parametrize("changes", [{}, {"group": "en"}, {"group": "zh1"}, {"group": "zh2"}])
 def test_cli_arguments_and_process_isolation(client, runner, changes):
     payload = {**FORM, "network": "shasta", "asset": "usdt", "below": "0.000001", **changes}

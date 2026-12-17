@@ -822,3 +822,25 @@ test('绑定修改需二次确认，重新登录只指定当前账号且不改�
   await expectNoAccountStorage(page)
   expect(calls.claim).toEqual([])
 })
+
+test('操作记录显示实际使用的独立账号编号与备注', async ({ page }) => {
+  const recorded: HistoryEntry = {
+    id: 'c'.repeat(32),
+    source: 'web',
+    timestamp: Date.now(),
+    data: {
+      network: 'nile', address: addresses[1], asset: 'trx', botAccount: null,
+      accountId: 2, below: null, group: 'en',
+    },
+    result: { code: 1, status: 'failed', lines: ['本次失败'] },
+    transactions: [],
+  }
+  await openFaucet(page, 'failed', {
+    accounts: [mockAccount(1, addresses[0]), mockAccount(2, addresses[1])],
+    entries: [recorded],
+  })
+  await navigate(page, '操作记录')
+  const row = page.locator('article').filter({ hasText: addresses[1] })
+  await expect(row).toContainText('测试号 2 #2')
+  await expect(row).not.toContainText('独立账号 #1')
+})
