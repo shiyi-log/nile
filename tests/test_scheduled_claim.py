@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from scripts import scheduled_claim, testnet_faucet as faucet
+from scripts.scheduled_claim import ENDED_RECURRING_LIMIT
 from scripts.web_claim import ClaimResult, run_claim
 
 NOW = 1_800_000_000
@@ -473,6 +474,41 @@ def test_concurrent_schedules_are_not_lost(clock):
     assert {j["id"] for j in scheduled_claim.public_jobs() if j["status"] == "pending"} == {
         j["id"] for j in jobs[1::2]
     }
+
+
+def test_overdue_cycles_are_selected_by_effective_due_time(clock):
+    first_due = NOW + 1060
+    restart = first_due + 90000 + 60
+    older = reserve(due_at=first_due)
+    urgent = reserve(network="shasta", due_at=restart - scheduled_claim.GRACE_SECONDS + 60)
+    expired = reserve(network="shasta", due_at=restart - scheduled_claim.GRACE_SECONDS - 1)
+    clock.return_value = restart
+    assert scheduled_claim.run_due()["id"] == urgent["id"]
+    clock.return_value += 90
+    assert scheduled_claim.run_due()["id"] == older["id"]
+    assert scheduled_claim.run_due()["id"] == expired["id"]
+    assert [call.kwargs["network"] for call in scheduled_claim.run_claim.call_args_list] == ["shasta", "nile"]
+
+
+def test_stopped_cycle_history_is_bounded_and_active_jobs_remain(clock):
+    old = legacy(due_at=NOW + 900)
+    active = reserve(due_at=NOW + 500)
+    stopped = []
+    for offset in range(ENDED_RECURRING_LIMIT + 7):
+        job = reserve(network="shasta", due_at=NOW + 800 - offset)
+        stopped.append(job["id"])
+        assert scheduled_claim.cancel(job["id"])["status"] == "cancelled"
+    rows = scheduled_claim.public_jobs()
+    assert rows[:2] == [active, old]
+    assert len(rows) == ENDED_RECURRING_LIMIT + 2
+    assert {row["id"] for row in rows[2:]} == set(stopped[-ENDED_RECURRING_LIMIT:])
+    stored = json.loads((faucet.STATE_DIR / "scheduled-jobs.json").read_text())
+    assert [row["id"] for row in stored] == [active["id"]] + stopped[-ENDED_RECURRING_LIMIT:]
+    clock.return_value = active["dueAt"]
+    assert scheduled_claim.run_due()["id"] == active["id"]
+    scheduled_claim.run_claim.assert_called_once()
+    assert scheduled_claim.cancel(active["id"])["status"] == "cancelled"
+    assert scheduled_claim.public_state() == old
 
 
 def test_failure_does_not_end_cycle_or_retry_same_round(clock):

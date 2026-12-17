@@ -22,6 +22,7 @@ INTERVAL_SECONDS = INTERVAL_HOURS * 3600
 GRACE_SECONDS = 4 * 60 * 60
 # 与冷却记录的时间上限一致，拒绝误传的毫秒时间戳。
 MAX_DUE_AT = 253402300799
+ENDED_RECURRING_LIMIT = 50
 
 
 class _Job(BaseModel):
@@ -128,6 +129,12 @@ def _store(jobs: list[_Job], job: _Job) -> dict:
             faucet._save(faucet.STATE_DIR / "scheduled-claim.json", job.model_dump_json(exclude=_LEGACY_EXCLUDE))
         else:
             recurring = [item for item in jobs if item.intervalHours is not None]
+            active = [item for item in recurring if item.status != "cancelled"]
+            # 文件里的已停止任务按停止顺序排列，不能用计划时间推断停止时间。
+            ended = [item for item in recurring if item.status == "cancelled" and item.id != job.id]
+            if job.status == "cancelled":
+                ended.append(job)
+            recurring = active + ended[-ENDED_RECURRING_LIMIT:]
             faucet._save(faucet.STATE_DIR / "scheduled-jobs.json", _RECURRING.dump_json(recurring).decode())
     except OSError:
         raise faucet.FaucetError("预约状态保存失败，请核实本地记录后再操作。") from None
@@ -265,7 +272,23 @@ def _finish(running: _Job, result: ClaimResult, started: int) -> dict:
 def run_due(job_id: str | None = None) -> dict | None:
     """每次最多执行一个到期轮次，指定编号时绝不改为执行其他任务。"""
     previous = public_jobs()
-    target = next((job for job in previous if job_id is None or job["id"] == job_id), None)
+    now = int(time.time())
+
+    def priority(item: dict) -> tuple[int, int]:
+        due = item["dueAt"]
+        if item["status"] == "running":
+            return 0, due
+        if item["status"] != "pending":
+            return 4, due
+        if due > now:
+            return 3, due
+        # 先处理仍在宽限期内的最早轮次，已过期的记录稍后再更新。
+        if item["intervalHours"]:
+            due += (now - due) // INTERVAL_SECONDS * INTERVAL_SECONDS
+        return (1 if now <= due + GRACE_SECONDS else 2), due
+
+    candidates = (job for job in previous if job_id is None or job["id"] == job_id)
+    target = min(candidates, key=priority, default=None)
     if not target:
         return previous[0] if previous else None
     if target["status"] != "running" and (target["status"] != "pending" or time.time() < target["dueAt"]):

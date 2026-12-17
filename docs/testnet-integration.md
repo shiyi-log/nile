@@ -147,7 +147,7 @@ POST 请求使用上面的请求头，`Origin` 与实际访问的协议、主机
 - `GET /api/history` 返回本机最近 50 条申请的 `entries`，包括 `id`、毫秒时间戳 `timestamp`、来源 `source`、公开参数 `data`、结果 `result` 和交易列表 `transactions`。来源为网页 `web`、命令行 `cli`、定时任务 `scheduled` 或已核实的历史补录 `backfill`。补录的交易明细按币种提供 `asset`、`txid`、十进制金额字符串 `amount` 和区块时间 `timestamp`（毫秒）。切勿将空交易列表视为未发送。申请返回 `historyId: null` 表示本机记录未能保存，不要因此重发。
 - `POST /api/history/clear` 需要 `confirmed: true` 和当前展示的 `ids` 数组（1 至 50 个编号）。它会删除这些共享记录并返回更新后的 `entries`，不会清空预约或冷却。
 - `GET /api/schedule` 返回 `jobs` 数组，执行中和待执行任务排在已结束任务之前。每项有独立 `id`、计划时间 `dueAt`、上轮计划时间 `lastDueAt`、上轮结果 `result`、周期 `intervalHours` 和停止标记 `stopRequested`。旧预约的周期为 `null`，执行后结束。兼容字段 `job` 在查询时为首项或 `null`，在新增和停止时为本次操作的任务。
-- `POST /api/schedule` 要求申请表单显式包含 `confirmed: true` 和 `intervalHours: 25`。可追加未来的 Unix 时间戳 `dueAt`（整数秒）。省略时要求所选币种仍在冷却，取最晚截止时间加 60 秒。显式指定时也要满足这一限制。确认后每 25 小时向选定的群组公开申请，直到手动停止。旧页面缺少周期时会被拒绝，需要刷新并重新确认。不要把超时或跳过自动转成预约。
+- `POST /api/schedule` 要求申请表单显式包含 `confirmed: true` 和 `intervalHours: 25`。可追加未来的 Unix 时间戳 `dueAt`（整数秒）。请勿传入 `dueAt: null`。省略字段时要求所选币种仍在冷却，取最晚截止时间加 60 秒。显式指定时也要满足这一限制。确认后每 25 小时向选定的群组公开申请，直到手动停止。旧页面缺少周期时会被拒绝，需要刷新并重新确认。不要把超时或跳过自动转成预约。
 - `POST /api/schedule/cancel` 接受 `{"id":"<任务编号>"}`，只停止指定任务。执行中的循环返回 `stopRequested: true`，本轮完成后状态转为 `cancelled`。同轮不会自动重试，已超过 4 小时的轮次不补发。每轮实际申请保留独立的历史编号。
 
 ## 离线核对钱包
