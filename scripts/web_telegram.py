@@ -75,6 +75,8 @@ class BindAccount(PrivateInput):
     account_id: int = Field(alias="accountId", gt=0, lt=2**63)
     address: str
     label: str | None = Field(default=None, max_length=telegram_accounts.MAX_LABEL)
+    expected_address: str | None = Field(default=None, alias="expectedAddress")
+    expected_label: str = Field(default="", alias="expectedLabel", max_length=telegram_accounts.MAX_LABEL)
     confirmed: bool
 
     @field_validator("address")
@@ -276,9 +278,7 @@ async def start(data: Start) -> dict[str, str]:
         else:
             if data.account_id is not None:
                 raise HTTPException(422, "添加新账号时不能指定已有账号编号。")
-            if accounts and data.address is None:
-                if not data.label:
-                    raise HTTPException(409, "已有独立账号，请先确认是否重登，或为新账号选择固定地址。")
+            if data.address is None:
                 raise HTTPException(422, "添加 Telegram 账号前，请先选择固定收款地址。")
         credentials = _credentials()
         if not credentials:
@@ -371,14 +371,24 @@ def bind(data: BindAccount) -> dict:
     with _operation():
         _require_idle()
         try:
-            job = scheduled_claim.public_state()
+            job = scheduled_claim._read()
         except faucet.FaucetError:
             raise HTTPException(409, "无法核对预约状态，暂不能改绑账号。") from None
         # 旧预约没有 accountId 字段，默认始终归属旧默认账号 #1。
-        if (job and job["status"] in ("pending", "running") and job.get("botAccount") is None
-                and job.get("accountId", 1) == data.account_id):
-            raise HTTPException(409, "该账号有待执行或执行中的预约，完成或取消预约后再改绑。")
+        if job and job.status in ("pending", "running"):
+            linked = job.accountId == data.account_id if job.botAccount is None else (
+                faucet._identity(telegram_accounts.profile(data.account_id)[2]) == job.accountKey
+            )
+            if linked:
+                raise HTTPException(409, "该账号有待执行或执行中的预约，完成或取消预约后再改绑。")
         try:
+            current = next((item for item in telegram_accounts.list_accounts() if item["id"] == data.account_id), None)
+            if current is None:
+                raise HTTPException(409, "找不到要绑定的 Telegram 账号。")
+            if current["address"] != data.expected_address or current["label"] != data.expected_label:
+                raise HTTPException(409, "账号信息已被其他页面修改，请重新核对后确认。")
             return telegram_accounts.bind(data.account_id, data.address, data.label)
         except faucet.FaucetError as error:
             raise HTTPException(409, str(error)) from None
+        except OSError:
+            raise HTTPException(409, "账号正在修改，请刷新后重试。") from None

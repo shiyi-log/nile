@@ -99,6 +99,25 @@ def _legacy_account() -> _Account | None:
     )
 
 
+def migrate_legacy() -> None:
+    """首次读取旧单账号登录时，将地址簿当时的首条地址固定写入新版账号表。"""
+    _, legacy, registry = _paths()
+    if registry.exists() or not legacy.is_file():
+        return
+    try:
+        with faucet._locked():
+            if registry.exists():
+                return
+            account = _legacy_account()
+            if account is not None:
+                _write({1: account})
+    except faucet.FaucetError as error:
+        # CLI 或预约正在发送时暂不迁移，下次本机状态读取再重试。
+        if "另一个水龙头任务正在运行" in str(error):
+            return
+        raise
+
+
 def _records() -> dict[int, _Account]:
     _, legacy_path, path = _paths()
     root = faucet.STATE_DIR
@@ -121,6 +140,14 @@ def _records() -> dict[int, _Account]:
         if legacy is not None:
             records[1] = legacy
     return records
+
+
+def account_cooldown_keys() -> dict[int, str]:
+    """一次解密取得当前账号的冷却索引，仅供 API 进程内部计算使用。"""
+    try:
+        return {account.id: faucet._identity(account.user_id) for account in _records().values()}
+    except (OSError, ValueError, TypeError, ValidationError, json.JSONDecodeError):
+        raise faucet.FaucetError("无法读取本机 Telegram 账号配置。") from None
 
 
 def list_accounts() -> list[dict[str, Any]]:

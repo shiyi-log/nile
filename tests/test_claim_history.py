@@ -172,3 +172,12 @@ def test_history_write_failure_does_not_replay_or_replace_claim_result(client, m
     result = client.post("/api/claim", json=DATA | {"botAccount": 1, "confirmed": True})
     assert result.json() == RESULT.model_dump() | {"historyId": None}
     invoke.assert_called_once()
+
+
+def test_failed_fixed_address_preflight_message_is_kept_in_claim_history(client, monkeypatch):
+    message = "TRX 接收地址与所选独立账号的绑定不一致。"
+    monkeypatch.setattr(web, "run_claim", Mock(return_value=ClaimResult(code=1, status="failed", lines=[message])))
+    result = client.post("/api/claim", json=DATA | {"botAccount": 1, "confirmed": True})
+    entry = client.get("/api/history").json()["entries"][0]
+    assert entry["result"]["lines"] == [message]
+    assert result.json()["status"] == entry["result"]["status"] == "failed"

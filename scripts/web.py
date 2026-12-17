@@ -238,6 +238,7 @@ class LocalState(BaseModel):
 
 def _accounts() -> list[LocalAccount]:
     # 仅返回本地编号、备注、公开地址与两个网络的冷却时间。
+    telegram_accounts.migrate_legacy()
     records = telegram_accounts.list_accounts()
     cooldown_keys = telegram_accounts.account_cooldown_keys()
     shared = {
@@ -295,6 +296,7 @@ def preview(selection: Selection) -> dict[str, list[str]]:
 def cooldown(selection: Selection) -> AccountCooldowns:
     try:
         if selection.bot_account is None:
+            telegram_accounts.migrate_legacy()
             telegram_accounts.require_address(selection.account_id, selection.address)
         # 两个币种共用一次本机身份检查，冷却规则由领取脚本统一计算。
         return AccountCooldowns.model_validate(faucet.account_cooldowns(selection.items()[0]))
@@ -317,6 +319,7 @@ def check(wallet: Wallet) -> dict[str, str]:
 
 def _require_standalone(selection: Selection) -> None:
     try:
+        telegram_accounts.migrate_legacy()
         telegram_accounts.require_address(selection.account_id, selection.address)
     except faucet.FaucetError as exc:
         raise HTTPException(409, str(exc)) from None

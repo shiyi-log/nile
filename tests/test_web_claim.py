@@ -197,6 +197,9 @@ def test_group_receipts_and_unknown_group_are_filtered(client, runner, group, la
     (1, "TRX " + web.faucet.SEND_DENIALS["user_banned_in_channel"], 1, "restricted"),
     (1, "USDT " + web.faucet.SEND_DENIALS["chat_restricted"], 1, "failed"),
     (1, "USDT " + web.faucet.SEND_DENIALS["chat_send_plain_forbidden"], 1, "failed"),
+    (1, "TRX 接收地址与所选独立账号的绑定不一致。", 1, "failed"),
+    (1, "USDT 所选独立账号尚未绑定固定收款地址。", 1, "failed"),
+    (1, "TRX 请先登录所选独立 Telegram 账号。", 1, "failed"),
     (1, "USDT Telegram 限流，请等待 120 秒。", 1, "failed"),
     (3, "USDT 尚未确认余额增加，请用 --check 复查余额或查看群回复。", 3, "uncertain"),
     (-9, "异常退出", 3, "uncertain"),
@@ -212,6 +215,18 @@ def test_outcomes_do_not_expose_unexpected_cli_logs(client, runner, exit_code, l
         assert line not in data["lines"]
     elif exit_code == code and exit_code in (0, 1):
         assert line in data["lines"]
+
+
+def test_real_account_binding_failure_line_is_preserved_by_web_report(client, runner):
+    reason = "TRX 接收地址与所选独立账号的绑定不一致。"
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 507, "fixture-account-1", address=FORM["address"])
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 508, "fixture-account-2", address=FORM["address"])
+    runner.side_effect = None
+    runner.return_value = subprocess.CompletedProcess([], 1, reason)
+    response = client.post("/api/claim", json=FORM | {"accountId": 2, "botAccount": None})
+    assert response.json()["lines"] == [reason]
+    entry = client.get("/api/history").json()["entries"][0]
+    assert entry["result"]["lines"] == [reason]
 
 
 def test_mute_keeps_other_coin_result(client, runner):

@@ -78,7 +78,9 @@ function save(id: string, hash: string) {
 function start() {
   if (!canSend.value) return
   void run(async () => {
-    const result = await telegram.start(phone.value.trim(), !!target, address.value, label.value.trim(), target?.id)
+    const result = target?.id
+      ? await telegram.start(phone.value.trim(), true, address.value, label.value.trim(), target.id)
+      : await telegram.start(phone.value.trim(), false, address.value, label.value.trim())
     phone.value = ''
     flow = result.flow
     step.value = result.step

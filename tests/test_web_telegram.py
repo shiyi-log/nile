@@ -15,14 +15,15 @@ from scripts.telegram_secrets import TelegramSecretBox
 
 ORIGIN = "http://127.0.0.1:2890"
 API = {"apiId": "12345678", "apiHash": "ab" * 16}
-START = {"phone": "+12025550123", "replace": False}
+START = {"phone": "+12025550123", "replace": False, "address": "T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm", "label": ""}
 CODE = "90372"
 PASSWORD = "fixture-password"
 SIGNED_IN = {"session_string": "fixture-session", "user": SimpleNamespace(id=501, bot=False)}
 SECOND = {"session_string": "fixture-second", "user": SimpleNamespace(id=502, bot=False)}
 ADDRESS = "T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm"
 OTHER = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
-BIND = {"accountId": 1, "address": ADDRESS, "label": "主账号", "confirmed": True}
+BIND = {"accountId": 1, "address": ADDRESS, "label": "主账号",
+        "expectedAddress": ADDRESS, "expectedLabel": "主账号", "confirmed": True}
 
 
 @pytest.fixture
@@ -74,7 +75,7 @@ def test_save_settings_and_sign_in(client):
     status = client.get("status").json()
     assert status["configured"] and not status["loggedIn"]
     assert len(status["apiIdHint"]) == 7 and status["apiIdHint"].endswith("678")
-    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "done"}
+    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "done", "accountId": 1}
     assert client.get("status").json() == {**status, "loggedIn": True}
     post(client, "verify", {"flow": flow, "code": CODE}, 410)
     login.sign_in_code.assert_awaited_once()
@@ -97,9 +98,7 @@ def test_reuse_cli_settings_and_preserve_old_profile_until_password_accepted(cli
     old = box.encrypt(json.dumps([int(API["apiId"]), API["apiHash"], 502, "fixture-old"]))
     profile.write_text(old)
     assert client.get("status").json()["configured"] is True
-    post(client, "start", START, 409)
-    login.send_code.assert_not_awaited()
-    flow = post(client, "start", {**START, "replace": True})["flow"]
+    flow = post(client, "start", {"phone": START["phone"], "replace": True, "accountId": 1})["flow"]
     login.sign_in_code.return_value = {"requires_password": True, "user": None, "session_string": "fixture-2fa"}
     assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "password"}
     post(client, "verify", {"flow": flow, "code": CODE}, 409)
@@ -107,7 +106,7 @@ def test_reuse_cli_settings_and_preserve_old_profile_until_password_accepted(cli
     payload = {"flow": flow, "password": PASSWORD}
     post(client, "password", payload, 422)
     assert profile.read_text() == old
-    assert post(client, "password", payload) == {"step": "done"}
+    assert post(client, "password", payload) == {"step": "done", "accountId": 1}
     assert json.loads(box.decrypt(profile.read_text()))[2:] == [502, "fixture-second"]
 
 
@@ -171,11 +170,11 @@ def test_relogin_same_identity_preserves_address_and_locks_binding(client, first
 
 
 def test_bind_legacy_account_then_rebind_with_confirmation(client):
-    flow = start(client)
-    post(client, "verify", {"flow": flow, "code": CODE})
+    post(client, "settings", API)
+    telegram_accounts.save_login((int(API["apiId"]), API["apiHash"]), 501, "fixture-unbound", address=None)
     assert telegram_accounts.list_accounts()[0]["address"] is None
     original = telegram_accounts.profile(1)
-    assert post(client, "bind", BIND) == {"id": 1, "address": ADDRESS, "label": "主账号"}
+    assert post(client, "bind", BIND | {"expectedAddress": None, "expectedLabel": ""}) == {"id": 1, "address": ADDRESS, "label": "主账号"}
     post(client, "bind", BIND | {"address": OTHER, "confirmed": False}, 422)
     assert telegram_accounts.list_accounts()[0]["address"] == ADDRESS
     assert post(client, "bind", BIND | {"address": OTHER})["address"] == OTHER
@@ -190,20 +189,31 @@ def test_concurrent_bind_requests_preserve_both_account_changes(client, first_ac
     assert second_id == 2
     requests = [
         BIND | {"accountId": 1, "address": OTHER, "label": "主账号改址"},
-        BIND | {"accountId": 2, "address": ADDRESS, "label": "备用改址"},
+        BIND | {"accountId": 2, "address": ADDRESS, "label": "备用改址",
+                "expectedAddress": OTHER, "expectedLabel": "备用"},
     ]
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda body: client.post("bind", json=body), requests))
-    assert sorted(response.status_code for response in responses) in ([200, 200], [200, 409])
+    assert all(response.status_code in (200, 409) for response in responses)
     for request, response in zip(requests, responses):
         if response.status_code == 409:
-            assert "正在领取或处理账号操作" in response.json()["detail"]
+            assert response.json()["detail"] == "正在领取或处理账号操作，请稍后再试。" or (
+                "账号信息已被其他页面修改" in response.json()["detail"]
+            )
             assert client.post("bind", json=request).status_code == 200
     records = {record["id"]: record for record in telegram_accounts.list_accounts()}
     assert records == {
         1: {"id": 1, "address": OTHER, "label": "主账号改址"},
         2: {"id": 2, "address": ADDRESS, "label": "备用改址"},
     }
+
+
+def test_stale_binding_confirmation_cannot_overwrite_another_page(client, first_account):
+    newer = BIND | {"address": OTHER, "label": "新绑定"}
+    assert post(client, "bind", newer) == {"id": 1, "address": OTHER, "label": "新绑定"}
+    stale = BIND | {"address": ADDRESS, "label": "旧确认"}
+    post(client, "bind", stale, 409)
+    assert telegram_accounts.list_accounts()[0] == {"id": 1, "address": OTHER, "label": "新绑定"}
 
 
 @pytest.mark.parametrize("patch", [
@@ -225,6 +235,7 @@ def test_invalid_address_rejected_before_sending_code(client):
     ("settings", {**API, "apiId": 123}), ("settings", {**API, "apiId": "0"}),
     ("settings", {**API, "apiHash": "private-detail"}), ("settings", {**API, "extra": PASSWORD}),
     ("start", {**START, "phone": "private-detail"}), ("start", {**START, "replace": 1}),
+    ("start", {**START, "address": None}),
 ])
 def test_reject_invalid_input_before_connecting(client, endpoint, payload):
     post(client, endpoint, payload, 422)
@@ -362,4 +373,4 @@ def test_foreign_flow_cannot_cancel_or_verify(client):
     post(client, "cancel", {"flow": "different"}, 410)
     post(client, "verify", {"flow": "different", "code": CODE}, 410)
     login.sign_in_code.assert_not_awaited()
-    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "done"}
+    assert post(client, "verify", {"flow": flow, "code": CODE}) == {"step": "done", "accountId": 1}

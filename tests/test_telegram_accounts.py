@@ -43,7 +43,10 @@ def test_add_multiple_encrypt_sessions_and_never_return_credentials(state):
     ]
     path = state / accounts.ACCOUNTS_FILE
     assert path.stat().st_mode & 0o777 == 0o600
-    assert "private-session" not in path.read_text() and str(101) not in path.read_text()
+    encrypted = path.read_text()
+    assert "private-session" not in encrypted and '"user_id"' not in encrypted
+    payload = json.loads(TelegramSecretBox(state / accounts.KEY_FILE, path).decrypt(encrypted))
+    assert [item["user_id"] for item in payload["accounts"]] == [101, 202]
     # 为旧版 CLI 兼容会额外加密镜像 #1，不含明文会话。
     legacy_path = state / accounts.PROFILE_FILE
     assert legacy_path.stat().st_mode & 0o777 == 0o600
@@ -95,6 +98,36 @@ def test_legacy_profile_is_default_one_with_address_book_first_entry(state):
     assert accounts.profile(1)[2:] == (101, "private-migrated")
     assert accounts.list_accounts()[0]["address"] == ADDRESS
     assert legacy.exists() and registry.exists()
+
+
+def test_legacy_address_binding_is_migrated_once_and_does_not_follow_address_book_edits(state, tmp_path):
+    addresses = faucet.APP_DIR.parent / "pem" / "nile" / "addresses.txt"
+    key, legacy, registry = accounts._paths()
+    box = TelegramSecretBox(key, legacy)
+    faucet._save(legacy, box.encrypt(json.dumps([*CREDENTIALS, 101, "legacy-session"])))
+
+    accounts.migrate_legacy()
+    assert accounts.list_accounts()[0]["address"] == ADDRESS
+    addresses.write_text(OTHER + "\n")
+    assert accounts.list_accounts()[0]["address"] == ADDRESS
+
+    addresses.unlink()
+    assert accounts.list_accounts()[0]["address"] == ADDRESS
+    assert registry.exists()
+
+
+def test_legacy_without_address_book_stays_unbound_after_address_book_is_added(state, tmp_path):
+    addresses = faucet.APP_DIR.parent / "pem" / "nile" / "addresses.txt"
+    addresses.unlink()
+    key, legacy, registry = accounts._paths()
+    box = TelegramSecretBox(key, legacy)
+    faucet._save(legacy, box.encrypt(json.dumps([*CREDENTIALS, 101, "legacy-session"])))
+
+    accounts.migrate_legacy()
+    assert accounts.list_accounts()[0]["address"] is None
+    addresses.write_text(ADDRESS + "\n")
+    assert accounts.list_accounts()[0]["address"] is None
+    assert registry.exists()
 
 
 def test_manual_rebind_does_not_remove_or_reset_account(state):

@@ -124,8 +124,8 @@ async function openFaucet(
       }
       case '/api/telegram/bind': {
         const target = accounts.find(item => item.id === data.accountId)
-        if (!target || data.confirmed !== true) {
-          return route.fulfill({ status: 409, json: { detail: '未确认绑定' } })
+        if (!target || data.confirmed !== true || target.address !== data.expectedAddress || target.label !== data.expectedLabel) {
+          return route.fulfill({ status: 409, json: { detail: '账号信息已更新' } })
         }
         target.address = data.address
         target.label = data.label
@@ -804,7 +804,10 @@ test('绑定修改需二次确认，重新登录只指定当前账号且不改�
   await expect(row).toContainText(addresses[1])
   await expect(row).toContainText('新备注')
   expect(calls.telegram).toEqual([{
-    action: 'bind', data: { accountId: 1, address: addresses[1], label: '新备注', confirmed: true },
+    action: 'bind', data: {
+      accountId: 1, address: addresses[1], label: '新备注',
+      expectedAddress: addresses[0], expectedLabel: '测试号 1', confirmed: true,
+    },
   }])
   await row.getByRole('button', { name: '重新登录' }).click()
   await dialog.getByLabel('手机号').fill(account.phone)

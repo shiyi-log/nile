@@ -117,8 +117,9 @@ export const telegram = {
   status: () => request<TelegramStatus>('telegram/status'),
   save: (apiId: string, apiHash: string) =>
     request<TelegramStatus>('telegram/settings', { apiId, apiHash }),
-  bind: (accountId: number, address: string, label: string) =>
-    request<Pick<TelegramAccount, 'id' | 'address' | 'label'>>('telegram/bind', { accountId, address, label, confirmed: true }),
+  bind: (accountId: number, address: string, label: string, expectedAddress: string | null, expectedLabel: string) =>
+    request<Pick<TelegramAccount, 'id' | 'address' | 'label'>>('telegram/bind',
+      { accountId, address, label, expectedAddress, expectedLabel, confirmed: true }),
   start: (phone: string, replace: boolean, address: string, label: string, accountId?: number) =>
     request<{ flow: string; step: 'code' }>('telegram/start', replace
       ? { phone, replace, accountId } : { phone, replace, address, label }),

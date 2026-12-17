@@ -23,7 +23,7 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    await telegram.bind(original.id, address.value, label.value.trim())
+    await telegram.bind(original.id, address.value, label.value.trim(), original.address, original.label)
     emit('changed')
   } catch (cause) {
     confirming.value = false

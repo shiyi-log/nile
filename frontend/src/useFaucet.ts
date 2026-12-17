@@ -153,13 +153,12 @@ export function useFaucet() {
       if (jobVersion === version) job.value = schedule.job
       const firstLoad = !settings.value
       settings.value = state
-      if (firstLoad) {
+      if (selection.value.botAccount === null) {
         const selected = state.accounts.find(account => account.id === (selection.value.accountId ?? 1))
-        if (selection.value.botAccount === null) {
-          update({ accountId: selected?.id ?? 1, address: selected?.address ?? selection.value.address })
-        } else if (!selection.value.address) {
-          update({ address: state.addresses[0] ?? '' })
-        }
+        const address = selected?.address ?? ''
+        if (firstLoad || selection.value.address !== address) update({ accountId: selected?.id ?? 1, address })
+      } else if (firstLoad && !selection.value.address) {
+        update({ address: state.addresses[0] ?? '' })
       }
       now.value = Math.floor(Date.now() / 1000)
       serviceError.value = ''

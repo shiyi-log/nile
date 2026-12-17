@@ -537,6 +537,9 @@ def _execute(args: argparse.Namespace) -> int:
             with _locked():
                 asyncio.run(_login(args))
             return 0
+        if args.claim and args.bot_account is None:
+            from scripts import telegram_accounts
+            telegram_accounts.migrate_legacy()
         assets = ("trx", "usdt") if args.asset == "both" else (args.asset,)
         items = [argparse.Namespace(**(vars(args) | {"asset": asset})) for asset in assets]
         if not args.claim and not args.check:
