@@ -62,7 +62,7 @@ function confirmClear() {
           <span v-else :class="entry.result.status">{{ statuses[entry.result.status] }}</span>
         </summary>
         <div class="log">
-        {{ senderLabel(entry) }} {{ entry.data.below ? ' · 余额低于 ' + entry.data.below : '' }}
+          {{ senderLabel(entry) }} {{ entry.data.below ? ' · 余额低于 ' + entry.data.below : '' }}
           <span v-if="groupById.has(entry.data.group)"> · {{ groupById.get(entry.data.group)?.name }}</span>
           <ClaimDetails :result="entry.result" :group="groupById.get(entry.data.group)"/>
         </div>

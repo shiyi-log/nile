@@ -99,23 +99,23 @@ def _legacy_account() -> _Account | None:
     )
 
 
+def _migrate_legacy_locked() -> None:
+    """调用方持有水龙头锁时，将旧单账号的地址绑定一次性写入新版账号表。"""
+    _, legacy, registry = _paths()
+    if registry.exists() or not legacy.is_file():
+        return
+    account = _legacy_account()
+    if account is not None:
+        _write({1: account})
+
+
 def migrate_legacy() -> None:
     """首次读取旧单账号登录时，将地址簿当时的首条地址固定写入新版账号表。"""
     _, legacy, registry = _paths()
     if registry.exists() or not legacy.is_file():
         return
-    try:
-        with faucet._locked():
-            if registry.exists():
-                return
-            account = _legacy_account()
-            if account is not None:
-                _write({1: account})
-    except faucet.FaucetError as error:
-        # CLI 或预约正在发送时暂不迁移，下次本机状态读取再重试。
-        if "另一个水龙头任务正在运行" in str(error):
-            return
-        raise
+    with faucet._locked():
+        _migrate_legacy_locked()
 
 
 def _records() -> dict[int, _Account]:
@@ -314,6 +314,8 @@ def require_address_for_identity(account_key: str, address: str) -> None:
     if not re.fullmatch(r"[a-f0-9]{64}", account_key):
         return
     try:
+        # Bot 入口的调用方已经持有水龙头锁，需在同一锁内固定旧账号的首条地址。
+        _migrate_legacy_locked()
         records = _records()
     except (OSError, ValueError, TypeError, ValidationError, json.JSONDecodeError):
         raise faucet.FaucetError("无法读取独立账号绑定配置，请检查本机文件。") from None

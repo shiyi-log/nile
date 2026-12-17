@@ -826,6 +826,33 @@ test('绑定修改需二次确认，重新登录只指定当前账号且不改�
   expect(calls.claim).toEqual([])
 })
 
+test('改绑当前使用账号后，刷新会切换固定地址和预览', async ({ page }) => {
+  const calls = await openFaucet(page, 'failed', { accounts: [mockAccount(1, addresses[0])] })
+  await navigate(page, '水龙头')
+  await page.getByRole('button', { name: '设置发送账号' }).click()
+  const settings = page.getByRole('dialog')
+  await settings.getByRole('combobox', { name: '账号来源' }).selectOption('standalone')
+  await settings.getByRole('combobox', { name: '独立账号', exact: true }).selectOption('1')
+  await settings.getByRole('button', { name: '保存设置' }).click()
+  const address = page.getByLabel('接收地址', { exact: true })
+  await expect(address).toHaveValue(addresses[0])
+  await expect(address).not.toBeEditable()
+  await navigate(page, 'Telegram 账号')
+  const row = page.locator('article[data-account-id="1"]')
+  await row.getByRole('button', { name: '编辑绑定' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('固定领币地址').fill(addresses[1])
+  await dialog.getByRole('button', { name: '核对绑定' }).click()
+  await dialog.getByRole('button', { name: '确认绑定' }).click()
+  await navigate(page, '水龙头')
+  await expect(address).toHaveValue(addresses[1])
+  await expect(address).not.toBeEditable()
+  await expect.poll(() => calls.preview.at(-1)).toMatchObject({
+    accountId: 1, botAccount: null, address: addresses[1],
+  })
+  expect(calls.claim).toEqual([])
+})
+
 test('操作记录显示实际使用的独立账号编号与备注', async ({ page }) => {
   const recorded: HistoryEntry = {
     id: 'c'.repeat(32),
@@ -846,4 +873,19 @@ test('操作记录显示实际使用的独立账号编号与备注', async ({ pa
   const row = page.locator('article').filter({ hasText: addresses[1] })
   await expect(row).toContainText('测试号 2 #2')
   await expect(row).not.toContainText('独立账号 #1')
+})
+
+test('低矮手机视口可滚动侧栏并打开底部账号设置', async ({ page }) => {
+  await openFaucet(page)
+  await page.setViewportSize({ width: 390, height: 375 })
+  await page.getByRole('button', { name: '打开侧边栏' }).click()
+  const sidebar = page.locator('#app-sidebar')
+  await expect(sidebar).toBeVisible()
+  expect(await sidebar.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true)
+  const settings = sidebar.getByRole('button', { name: 'API 设置' })
+  await sidebar.evaluate(node => node.scrollTo({ top: node.scrollHeight }))
+  await expect(settings).toBeInViewport()
+  await settings.click()
+  await expect(page.getByRole('dialog', { name: 'API 设置' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

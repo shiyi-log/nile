@@ -252,7 +252,8 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
 <style scoped>
 .app-frame { min-height: 100vh; }
 .sidebar {
-  position: fixed; inset: 0 auto 0 0; z-index: 30; width: 246px; padding: 23px 16px 17px;
+  position: fixed; inset: 0 auto 0 0; z-index: 30; width: 246px; height: 100vh; height: 100dvh;
+  min-height: 0; overflow-y: auto; padding: 23px 16px 17px;
   display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--line);
 }
 .brand { color: var(--ink); display: flex; align-items: center; gap: 9px; padding: 1px 10px; font-size: 22px; font-weight: 760; letter-spacing: -.7px; }
@@ -308,6 +309,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .sidebar { width: min(290px, 84vw); transform: translateX(-105%); visibility: hidden; transition: transform .2s ease, visibility .2s; box-shadow: 15px 0 50px #12294a20; }
   .sidebar.open { transform: translateX(0); visibility: visible; }
   .sidebar-scrim { position: fixed; inset: 0; display: block; z-index: 29; width: 100%; background: #0d244a55; border: 0; }
+  .sidebar-bottom { margin-top: 22px; }
   .main-column { margin-left: 0; }
   .topbar { min-height: 60px; padding-inline: 14px; }
   .mobile-menu { display: inline-grid; place-items: center; flex: none; }
@@ -318,6 +320,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
   h1 { font-size: 28px; }
   .title p { font-size: 13px; }
   footer { flex-direction: column; gap: 14px; }
+}
+@media(max-height: 560px) {
+  .sidebar { padding-block: 12px; }
+  .sidebar-caption { margin-block: 12px 7px; }
+  .sidebar-bottom { margin-top: 14px; }
 }
 @media(max-width: 500px) {
   .topbar { min-height: 56px; }

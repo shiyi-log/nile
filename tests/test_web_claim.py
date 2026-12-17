@@ -19,6 +19,7 @@ FORM = {
     "network": "nile", "address": "T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm", "asset": "both",
     "below": None, "botAccount": 7, "confirmed": True,
 }
+OTHER = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
 INCREASED = "观察到余额增加 0.000001 TRX，来源未核实。"
 SKIPPED = "余额已达到阈值，跳过申请。"
 FAILED = "TRX Telegram 明确拒绝了本次群消息，未确认领币。"
@@ -144,6 +145,66 @@ def test_bot_schedule_does_not_lock_unrelated_independent_account_address(client
     assert response.status_code == 200
     job = response.json()["job"]
     assert job["botAccount"] == 7 and job["accountId"] is None
+
+
+def test_bot_schedule_for_same_identity_prevents_fixed_address_rebind(client, runner, monkeypatch):
+    from scripts import telegram_accounts
+
+    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号")
+    key = web.faucet._identity(501)
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    response = client.post("/api/schedule", json=FORM | {"dueAt": int(time.time()) + 3600})
+    assert response.status_code == 200
+    bind = {
+        "accountId": 1, "address": OTHER, "label": "改绑",
+        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+    }
+    assert client.post("/api/telegram/bind", json=bind).status_code == 409
+    assert telegram_accounts.list_accounts()[0]["address"] == FORM["address"]
+    runner.assert_not_called()
+
+
+def test_default_legacy_independent_reservation_prevents_account_one_rebind(client, runner, monkeypatch):
+    from scripts import telegram_accounts
+
+    telegram_accounts.save_login(
+        (12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号",
+    )
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=web.faucet._identity(501)))
+    request = FORM | {"botAccount": None, "accountId": None, "dueAt": int(time.time()) + 3600}
+    response = client.post("/api/schedule", json=request)
+    assert response.status_code == 200
+    bind = {
+        "accountId": 1, "address": OTHER, "label": "改绑",
+        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+    }
+    assert client.post("/api/telegram/bind", json=bind).status_code == 409
+    assert telegram_accounts.list_accounts()[0]["address"] == FORM["address"]
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize("same_identity,expected", [(True, 409), (False, 200)])
+def test_pending_bot_schedule_only_locks_accounts_with_same_identity(
+    client, runner, monkeypatch, same_identity, expected,
+):
+    from scripts import telegram_accounts
+
+    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号")
+    key = web.faucet._identity(501) if same_identity else "f" * 64
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    response = client.post("/api/schedule", json=FORM | {"dueAt": int(time.time()) + 3600})
+    assert response.status_code == 200
+    assert response.json()["job"]["botAccount"] == 7
+    bind = {
+        "accountId": 1, "address": OTHER, "label": "改绑",
+        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+    }
+    result = client.post("/api/telegram/bind", json=bind)
+    assert result.status_code == expected
+    assert telegram_accounts.list_accounts()[0]["address"] == (
+        OTHER if expected == 200 else FORM["address"]
+    )
+    runner.assert_not_called()
 
 
 @pytest.mark.parametrize("changes", [{}, {"group": "en"}, {"group": "zh1"}, {"group": "zh2"}])

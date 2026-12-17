@@ -195,6 +195,7 @@ def test_concurrent_bind_requests_preserve_both_account_changes(client, first_ac
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda body: client.post("bind", json=body), requests))
     assert all(response.status_code in (200, 409) for response in responses)
+    assert sum(response.status_code == 200 for response in responses) >= 1
     for request, response in zip(requests, responses):
         if response.status_code == 409:
             assert response.json()["detail"] == "正在领取或处理账号操作，请稍后再试。" or (
@@ -214,6 +215,14 @@ def test_stale_binding_confirmation_cannot_overwrite_another_page(client, first_
     stale = BIND | {"address": ADDRESS, "label": "旧确认"}
     post(client, "bind", stale, 409)
     assert telegram_accounts.list_accounts()[0] == {"id": 1, "address": OTHER, "label": "新绑定"}
+
+
+def test_stale_binding_confirmation_keeps_second_page_update(client, first_account):
+    newer = BIND | {"address": OTHER, "label": "第二页更改"}
+    assert post(client, "bind", newer) == {"id": 1, "address": OTHER, "label": "第二页更改"}
+    stale = BIND | {"address": ADDRESS, "label": "旧页面更改"}
+    post(client, "bind", stale, 409)
+    assert telegram_accounts.list_accounts()[0] == {"id": 1, "address": OTHER, "label": "第二页更改"}
 
 
 @pytest.mark.parametrize("patch", [

@@ -376,9 +376,9 @@ def bind(data: BindAccount) -> dict:
             raise HTTPException(409, "无法核对预约状态，暂不能改绑账号。") from None
         # 旧预约没有 accountId 字段，默认始终归属旧默认账号 #1。
         if job and job.status in ("pending", "running"):
-            linked = job.accountId == data.account_id if job.botAccount is None else (
+            linked = ((job.accountId or 1) == data.account_id if job.botAccount is None else (
                 faucet._identity(telegram_accounts.profile(data.account_id)[2]) == job.accountKey
-            )
+            ))
             if linked:
                 raise HTTPException(409, "该账号有待执行或执行中的预约，完成或取消预约后再改绑。")
         try:

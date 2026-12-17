@@ -140,7 +140,7 @@ def read_history() -> History:
     entries = []
     for path in _paths(_directory())[:LIMIT]:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
             # 另一标签页可能刚刚清空了该条记录。
             continue

@@ -130,6 +130,21 @@ def test_legacy_without_address_book_stays_unbound_after_address_book_is_added(s
     assert registry.exists()
 
 
+def test_legacy_binding_migrates_once_and_stays_fixed_if_address_book_changes(state, tmp_path):
+    address_book = faucet.APP_DIR.parent / "pem" / "nile" / "addresses.txt"
+    key, legacy, _ = accounts._paths()
+    encrypted = TelegramSecretBox(key, legacy).encrypt(
+        json.dumps([*CREDENTIALS, 101, "private-legacy-session"])
+    )
+    faucet._save(legacy, encrypted)
+    with faucet._locked():
+        accounts._migrate_legacy_locked()
+    address_book.write_text(OTHER + "\n")
+    accounts.require_address(1, ADDRESS)
+    with pytest.raises(faucet.FaucetError, match="不一致"):
+        accounts.require_address(1, OTHER)
+
+
 def test_manual_rebind_does_not_remove_or_reset_account(state):
     save(101, label="钱包 A")
     save(202, address=ADDRESS, label="钱包 B")

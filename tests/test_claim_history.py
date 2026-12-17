@@ -1,6 +1,7 @@
 """只用临时目录和模拟调用验证本机共享历史。"""
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from threading import Event, Thread
 from unittest.mock import Mock
 
@@ -132,7 +133,7 @@ def test_history_clear_and_writes_respect_shared_faucet_lock(client):
     assert response[0].status_code == 200
     assert result[0]
     # 清理与并发写入串行化，不会删掉清理请求确认后创建的新记录。
-    assert {entry.id for entry in history.read_history().entries} <= {result[0]}
+    assert {entry.id for entry in history.read_history().entries} == {result[0]}
 
 
 @pytest.mark.parametrize("changes", [{"ids": ["../file"]}, {"ids": []}, {"confirmed": 1},
@@ -163,6 +164,40 @@ def test_history_read_refuses_symlinked_record(client, tmp_path):
     assert response.status_code == 500
     assert "private-detail" not in response.text
     assert target.is_file() and identifier
+
+
+def test_history_read_refuses_fifo_without_blocking_and_releases_write_lock(client, tmp_path):
+    folder = faucet.STATE_DIR / "claim-history"
+    folder.mkdir(parents=True)
+    fifo = folder / f"{TIME + 1:015d}-{'d' * 32}.json"
+    os.mkfifo(fifo)
+    response = client.get("/api/history")
+    assert response.status_code == 500
+    assert history.record("cli", DATA, RESULT, timestamp=TIME + 2)
+
+
+def test_history_snapshot_does_not_wait_for_sender_faucet_lock(client):
+    from scripts import web
+
+    history.record("cli", DATA, RESULT, timestamp=TIME)
+    started = Event()
+    release = Event()
+
+    def hold_faucet_lock():
+        with faucet._locked():
+            started.set()
+            assert release.wait(timeout=2)
+
+    worker = Thread(target=hold_faucet_lock)
+    worker.start()
+    assert started.wait(timeout=2)
+    try:
+        # 历史独立锁不能与领取等待的水龙头锁形成环路。
+        result = client.get("/api/history")
+        assert result.status_code == 200
+    finally:
+        release.set()
+        worker.join(timeout=2)
 
 
 def test_history_write_failure_does_not_replay_or_replace_claim_result(client, monkeypatch):
