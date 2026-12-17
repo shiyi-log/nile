@@ -3,10 +3,12 @@
 import time
 from unittest.mock import Mock
 
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
+from starlette.datastructures import State
 
-from scripts import web
+from scripts import web, web_auth
 from scripts.networks import NETWORK_ENDPOINTS, USDT_CONTRACTS
 from scripts.tron_readonly import TronReadonlyError
 
@@ -67,12 +69,19 @@ def test_configured_public_origin_is_allowed_behind_trusted_proxy(client, monkey
     monkeypatch.setenv("NILE_ALLOWED_HOSTS", "faucet.example.com")
     monkeypatch.setenv("NILE_PUBLIC_ORIGINS", "https://faucet.example.com")
     monkeypatch.setenv("NILE_TRUST_PROXY", "1")
+    password_hash = bcrypt.hashpw(b"fake-password", bcrypt.gensalt(4)).decode()
+    auth = web_auth.AdminAuth(required=True, password_hash=password_hash)
+    monkeypatch.setattr(web.app, "state", State({"admin_auth": auth}))
     headers = {
         "Host": "faucet.example.com",
         "Origin": "https://faucet.example.com",
         "X-Forwarded-Proto": "https",
         "X-Nile-Client": "web",
     }
+    assert client.post("/api/preview", json=FORM, headers=headers).status_code == 401
+    login = client.post("/api/auth/login", json={"username": "admin", "password": "fake-password"}, headers=headers)
+    assert login.status_code == 200
+    headers["Cookie"] = f"{web_auth.COOKIE}={login.cookies[web_auth.COOKIE]}"
     assert client.post("/api/preview", json=FORM, headers=headers).status_code == 200
 
 

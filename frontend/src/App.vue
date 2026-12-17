@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import {
   ArrowUpRight, BookUser, CalendarClock, CircleHelp, Droplets, History, Info, LoaderCircle,
-  KeyRound, LogIn, Menu, Moon, Send, ShieldCheck, Sun, X,
+  KeyRound, LogIn, LogOut, Menu, Moon, Send, ShieldCheck, Sun, X,
 } from 'lucide-vue-next'
 import { assets, claimLabels, commandCoin, networks, sender, statuses, type AccountPanel, type TelegramAccount } from './api'
 import { useFaucet } from './useFaucet'
@@ -17,6 +17,9 @@ import TelegramPanel from './components/TelegramPanel.vue'
 import ScheduledClaim from './components/ScheduledClaim.vue'
 import ScheduleSettings from './components/ScheduleSettings.vue'
 import TelegramAccounts from './components/TelegramAccounts.vue'
+
+defineProps<{ adminName: string | null; signingOut: boolean; logoutIssue: string }>()
+defineEmits<{ logout: [] }>()
 
 const {
   selection, busy, serviceError, refresh, reset, settings, addressList, groups, groupById, update, prepare, submit,
@@ -115,15 +118,19 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <div class="sidebar-bottom">
         <div class="sidebar-account">
           <span class="online" :class="{offline: serviceError || !settings}">
-            <i/>{{ serviceError ? '本地服务离线' : settings ? '本地服务在线' : '连接中' }}
+            <i/>{{ adminName ? (serviceError ? '服务离线' : settings ? '服务在线' : '连接中') : (serviceError ? '本地服务离线' : settings ? '本地服务在线' : '连接中') }}
           </span>
           <strong>{{ chosenAccount?.label || sender(selection.botAccount, selection.accountId) }}</strong>
           <code v-if="chosenAccount?.address">{{ chosenAccount.address }}</code>
         </div>
-        <button class="sidebar-action" type="button" :disabled="!!busy" @click="addTelegramAccount"><LogIn :size="17"/>账号登录</button>
+        <button class="sidebar-action" type="button" :disabled="!!busy" @click="addTelegramAccount"><LogIn :size="17"/>{{ adminName ? '添加 Telegram 账号' : '账号登录' }}</button>
         <button class="sidebar-action" type="button" :disabled="!!busy" @click="openTelegramSettings"><KeyRound :size="17"/>API 设置</button>
         <button class="sidebar-action" type="button" @click="help = true"><CircleHelp :size="17"/>使用说明</button>
         <button class="sidebar-action" type="button" @click="dark = !dark"><Sun v-if="dark" :size="17"/><Moon v-else :size="17"/>{{ dark ? '切换浅色模式' : '切换深色模式' }}</button>
+        <button v-if="adminName" class="sidebar-action logout" type="button" :disabled="signingOut" @click="$emit('logout')">
+          <LogOut :size="17"/>{{ signingOut ? '正在退出…' : '退出登录' }}
+        </button>
+        <p v-if="logoutIssue" class="error" role="alert">{{ logoutIssue }}</p>
       </div>
     </aside>
     <div class="main-column">
@@ -271,6 +278,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
 .sidebar-account strong { font-size: 14px; overflow-wrap: anywhere; }
 .sidebar-account code { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .sidebar-action { width: 100%; border: 0; text-align: left; background: transparent; cursor: pointer; font-weight: 450; }
+.logout { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; }
 .main-column { min-height: 100vh; margin-left: 246px; }
 .topbar { min-height: 54px; display: flex; align-items: center; gap: 12px; padding: 0 30px; background: #ffffffbd; border-bottom: 1px solid var(--line); backdrop-filter: blur(14px); }
 :root[data-theme="dark"] .topbar { background: #111f35eb; }

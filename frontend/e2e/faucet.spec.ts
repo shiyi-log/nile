@@ -77,6 +77,9 @@ async function openFaucet(
       }
       return route.abort()
     }
+    if (url.pathname === '/api/auth/session' && request.method() === 'GET') {
+      return route.fulfill({ json: { required: false, authenticated: true, username: null, expiresAt: null } })
+    }
     if (url.pathname === '/api/state' && request.method() === 'GET') {
       return route.fulfill({ json: {
         addresses,

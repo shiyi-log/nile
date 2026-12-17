@@ -6,9 +6,10 @@ services:
     expose:
       - "2250"
     environment:
-      NILE_ALLOWED_HOSTS: "${NILE_ALLOWED_HOSTS:?请设置允许的 Host}"
+      NILE_ALLOWED_HOSTS: "${NILE_ALLOWED_HOSTS:?请设置允许的 Host},127.0.0.1"
       NILE_PUBLIC_ORIGINS: "${NILE_PUBLIC_ORIGINS:?请设置公开 Origin}"
       NILE_TRUST_PROXY: "1"
+      NILE_ADMIN_PASSWORD_HASH: "${NILE_ADMIN_PASSWORD_HASH:?请设置管理员 bcrypt 密码哈希}"
     networks:
       - internal
 
@@ -26,7 +27,6 @@ services:
         condition: service_healthy
     environment:
       NILE_DOMAIN: "${NILE_DOMAIN:?请设置线上域名}"
-      NILE_ADMIN_PASSWORD_HASH: "${NILE_ADMIN_PASSWORD_HASH:?请设置 Caddy bcrypt 密码哈希}"
     ports:
       - "80:80"
       - "443:443"

@@ -49,7 +49,7 @@ docker compose ps
 
 ## AWS 云服务器部署
 
-`compose.production.yaml` 适用于单管理员使用的公网入口。它把网页容器放在 Docker 内部网络，只通过 Caddy 提供 HTTPS 和 Basic Auth。生产环境仍只运行一个 `web` 实例，因为预约任务、Telegram 登录流程和本地文件锁都属于单进程状态。
+`compose.production.yaml` 适用于单管理员使用的公网入口。它把网页容器放在 Docker 专用网络，由 Caddy 提供 HTTPS，由应用校验管理员密码和会话。生产环境只运行一个 `web` 实例，管理员会话、预约任务和 Telegram 登录流程都依赖单进程状态。
 
 上线前准备以下条件。
 
@@ -66,11 +66,11 @@ NILE_GID=1000
 NILE_DOMAIN=faucet.example.com
 NILE_ALLOWED_HOSTS=faucet.example.com
 NILE_PUBLIC_ORIGINS=https://faucet.example.com
-# Compose 环境文件中每个美元符号写成 $$，传给 Caddy 时会还原成单个美元符号。
-NILE_ADMIN_PASSWORD_HASH='$$2a$$14$$替换为 caddy hash-password 的完整输出'
+# 粘贴完整哈希，保留单引号和原始美元符号。
+NILE_ADMIN_PASSWORD_HASH='替换为完整的 bcrypt 哈希'
 ```
 
-可在可信设备执行 `docker run --rm -it caddy:2.10-alpine caddy hash-password` 生成哈希，再将完整结果中的 `$` 替换为 `$$` 后写入环境文件。确认域名解析和安全组生效后，在服务器执行以下命令。
+可在可信设备执行 `docker run --rm -it caddy:2.10-alpine caddy hash-password --algorithm bcrypt` 生成哈希。环境文件权限设为 `600`，仅传给网页应用。确认域名解析和安全组生效后，在服务器执行以下命令。
 
 ```bash
 (umask 077 && mkdir -p "$HOME/.config/heyue-testnet-faucet")
@@ -79,12 +79,15 @@ docker compose --env-file .env.production -f compose.yaml -f compose.production.
 docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml ps
 ```
 
-Caddy 会自动申请和续期域名证书，并把 HTTP 重定向到 HTTPS。浏览器访问 `https://faucet.example.com/` 后使用用户名 `admin` 和生成哈希时对应的密码登录。`/api/telegram/*`、领取、预约和历史清理都受同一个管理员认证保护。线上只支持单管理员，暂不提供多个角色的权限隔离。
+Caddy 会自动申请和续期域名证书，并把 HTTP 重定向到 HTTPS。访问 `https://faucet.example.com/login`，使用用户名 `admin` 和生成哈希时对应的密码登录。会话保存在服务端内存，有效期 8 小时，重启网页服务后需重新登录。侧栏「退出登录」会吊销本次登录会话。管理员退出不会删除 Telegram 登录、修改预约或清除申请历史。来自同一来源的连续失败尝试每分钟最多 5 次。
 
-上线前先用无副作用的健康检查和余额查询验证入口。健康检查只验证进程存活，不读取 Telegram 配置。
+从旧版 Basic Auth 升级时，先把原 bcrypt 哈希交给新版 `web`，验证未登录请求业务接口返回 401、管理员可以登录，再移除 Caddy 对本站的 `basic_auth`。回退到旧应用前先恢复 Caddy 认证，避免出现无保护时段。仅本机使用的默认配置继续免登录。
+
+公网可匿名读取会话状态。业务接口和公网健康检查需登录，容器的回环存活检查保持可用。下列第一条命令查看登录状态，第二条应返回 401。
 
 ```bash
-curl --fail --user admin https://faucet.example.com/healthz
+curl --fail https://faucet.example.com/api/auth/session
+curl --silent --output /dev/null --write-out '%{http_code}\n' https://faucet.example.com/api/state
 ```
 
 升级前先执行 `docker image tag nile-faucet:local nile-faucet:v0.2.0` 保留当前回退镜像，再停止 `web`，归档 `$HOME/.config/heyue-testnet-faucet`，并确认归档可读。升级失败、版本不符、健康检查失败或关键业务路径异常时，停止继续切换，把 `nile-faucet:v0.2.0` 恢复为 `nile-faucet:local`，再按同一入口验证。当前版本没有数据库迁移，仍需保护预约、冷却和历史文件的一致性。

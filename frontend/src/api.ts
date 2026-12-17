@@ -88,6 +88,19 @@ export class RequestError extends Error {
   }
 }
 
+export interface AdminSession {
+  required: boolean
+  authenticated: boolean
+  username: string | null
+  expiresAt: number | null
+}
+
+export const admin = {
+  session: () => request<AdminSession>('auth/session'),
+  login: (username: string, password: string) => request<AdminSession>('auth/login', { username, password }),
+  logout: () => request<AdminSession>('auth/logout', {}),
+}
+
 async function request<T>(path: string, data?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch('/api/' + path, {
     method: data ? 'POST' : 'GET',
@@ -97,8 +110,11 @@ async function request<T>(path: string, data?: object, signal?: AbortSignal): Pr
     signal,
   }).catch((error) => {
     if (signal?.aborted) throw error
-    throw new Error('无法连接本地服务，请检查服务状态。')
+    throw new Error('无法连接服务，请检查网络后重试。')
   })
+  if (response.status === 401 && !path.startsWith('auth/')) {
+    window.dispatchEvent(new Event('nile:unauthorized'))
+  }
   const payload = await response.json().catch(() => null)
   if (!response.ok || !payload) {
     throw new RequestError(response.status, typeof payload?.detail === 'string' ? payload.detail : '本地服务未返回有效结果。')
