@@ -1,0 +1,46 @@
+# 生产环境覆盖配置。请与 compose.yaml 一起使用。
+services:
+  web:
+    # 生产入口由 Caddy 提供，应用端口不发布到宿主机。
+    ports: !reset []
+    expose:
+      - "2250"
+    environment:
+      NILE_ALLOWED_HOSTS: "${NILE_ALLOWED_HOSTS:?请设置允许的 Host},127.0.0.1"
+      NILE_PUBLIC_ORIGINS: "${NILE_PUBLIC_ORIGINS:?请设置公开 Origin}"
+      NILE_TRUST_PROXY: "1"
+      NILE_ADMIN_PASSWORD_HASH: "${NILE_ADMIN_PASSWORD_HASH:?请设置管理员 bcrypt 密码哈希}"
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      NILE_DOMAIN: "${NILE_DOMAIN:?请设置线上域名}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:

@@ -28,5 +28,5 @@ COPY LICENSE faucet.sh ./
 USER 1000:1000
 EXPOSE 2250
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "from http.client import HTTPConnection; c = HTTPConnection('127.0.0.1', 2250, timeout=3); c.request('GET', '/api/state'); raise SystemExit(c.getresponse().status != 200)"]
+    CMD ["python", "-c", "from http.client import HTTPConnection; c = HTTPConnection('127.0.0.1', 2250, timeout=3); c.request('GET', '/healthz'); raise SystemExit(c.getresponse().status != 200)"]
 CMD ["python", "-m", "uvicorn", "scripts.web:app", "--host", "0.0.0.0", "--port", "2250", "--workers", "1", "--no-proxy-headers", "--no-access-log"]

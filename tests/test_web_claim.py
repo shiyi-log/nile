@@ -79,20 +79,23 @@ def test_standalone_needs_local_configuration(client, runner):
     assert command[command.index("--group") + 1] == "zh2"
 
 
+SCHEDULE = FORM | {"intervalHours": 25}
+
+
 def test_scheduled_claim_local_only_until_due(client, runner, monkeypatch):
     key = "c" * 64
     monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
     stop = int(time.time()) + 120
     (web.faucet.STATE_DIR / "nile-trx.until").write_text(str(stop))
-    assert client.get("/api/schedule").json() == {"job": None}
-    assert client.post("/api/schedule", json=FORM | {"confirmed": False}).status_code == 422
-    response = client.post("/api/schedule", json=FORM | {"group": "zh1"})
+    assert client.get("/api/schedule").json() == {"job": None, "jobs": []}
+    assert client.post("/api/schedule", json=SCHEDULE | {"confirmed": False}).status_code == 422
+    response = client.post("/api/schedule", json=SCHEDULE | {"group": "zh1"})
     assert response.status_code == 200 and key not in response.text
     job = response.json()["job"]
     assert job["status"] == "pending" and job["botAccount"] == 7 and job["dueAt"] == stop + 60
     assert job["group"] == "zh1"
     assert web.faucet._account_key.call_args.args[0].group == "zh1"
-    assert client.post("/api/schedule", json=FORM).status_code == 409
+    assert client.post("/api/schedule", json=SCHEDULE).status_code == 409
     assert client.post("/api/schedule/cancel", json={"id": "other"}).status_code == 409
     assert client.get("/api/schedule").json()["job"] == job
     web._run_due()
@@ -110,12 +113,14 @@ def test_scheduled_claim_local_only_until_due(client, runner, monkeypatch):
     state = client.get("/api/schedule")
     assert key not in state.text
     assert state.json()["job"]["result"]["status"] == "skipped"
-    assert state.json()["job"]["status"] == "finished"
+    assert state.json()["job"]["status"] == "pending"
+    assert state.json()["job"]["dueAt"] == job["dueAt"] + 90000
     assert state.json()["job"]["group"] == "zh1"
     history = client.get("/api/history")
     assert key not in history.text
     entry, = history.json()["entries"]
-    assert (entry["source"], entry["id"], entry["data"]["group"]) == ("scheduled", job["id"], "zh1")
+    assert (entry["source"], entry["data"]["group"]) == ("scheduled", "zh1")
+    assert entry["id"] != job["id"]
     assert entry["result"] == state.json()["job"]["result"]
 
 
@@ -124,7 +129,7 @@ def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
     path = web.faucet.STATE_DIR / "nile-usdt.until"
     stop = int(time.time()) + 500
     path.write_text(str(stop))
-    job = client.post("/api/schedule", json=FORM).json()["job"]
+    job = client.post("/api/schedule", json=SCHEDULE).json()["job"]
     response = client.post("/api/schedule/cancel", json={"id": job["id"]})
     assert response.json()["job"]["status"] == "cancelled"
     assert path.read_text() == str(stop)
@@ -139,7 +144,7 @@ def test_bot_schedule_does_not_lock_unrelated_independent_account_address(client
     monkeypatch.setattr(telegram_accounts, "require_address_for_identity", Mock())
     (web.faucet.STATE_DIR / "nile-trx.until").write_text(str(int(time.time()) + 3600))
     request = {
-        **FORM, "group": "zh1", "dueAt": int(time.time()) + 3600 + 60,
+        **SCHEDULE, "group": "zh1", "dueAt": int(time.time()) + 3600 + 60,
     }
     response = client.post("/api/schedule", json=request)
     assert response.status_code == 200
@@ -150,17 +155,17 @@ def test_bot_schedule_does_not_lock_unrelated_independent_account_address(client
 def test_bot_schedule_for_same_identity_prevents_fixed_address_rebind(client, runner, monkeypatch):
     from scripts import telegram_accounts
 
-    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号")
+    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=SCHEDULE["address"], label="测试号")
     key = web.faucet._identity(501)
     monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
-    response = client.post("/api/schedule", json=FORM | {"dueAt": int(time.time()) + 3600})
+    response = client.post("/api/schedule", json=SCHEDULE | {"dueAt": int(time.time()) + 3600})
     assert response.status_code == 200
     bind = {
         "accountId": 1, "address": OTHER, "label": "改绑",
-        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+        "expectedAddress": SCHEDULE["address"], "expectedLabel": "测试号", "confirmed": True,
     }
     assert client.post("/api/telegram/bind", json=bind).status_code == 409
-    assert telegram_accounts.list_accounts()[0]["address"] == FORM["address"]
+    assert telegram_accounts.list_accounts()[0]["address"] == SCHEDULE["address"]
     runner.assert_not_called()
 
 
@@ -168,18 +173,18 @@ def test_default_legacy_independent_reservation_prevents_account_one_rebind(clie
     from scripts import telegram_accounts
 
     telegram_accounts.save_login(
-        (12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号",
+        (12345678, "ab" * 16), 501, "fixture-account", address=SCHEDULE["address"], label="测试号",
     )
     monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=web.faucet._identity(501)))
-    request = FORM | {"botAccount": None, "accountId": None, "dueAt": int(time.time()) + 3600}
+    request = SCHEDULE | {"botAccount": None, "accountId": None, "dueAt": int(time.time()) + 3600}
     response = client.post("/api/schedule", json=request)
     assert response.status_code == 200
     bind = {
         "accountId": 1, "address": OTHER, "label": "改绑",
-        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+        "expectedAddress": SCHEDULE["address"], "expectedLabel": "测试号", "confirmed": True,
     }
     assert client.post("/api/telegram/bind", json=bind).status_code == 409
-    assert telegram_accounts.list_accounts()[0]["address"] == FORM["address"]
+    assert telegram_accounts.list_accounts()[0]["address"] == SCHEDULE["address"]
     runner.assert_not_called()
 
 
@@ -189,20 +194,20 @@ def test_pending_bot_schedule_only_locks_accounts_with_same_identity(
 ):
     from scripts import telegram_accounts
 
-    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号")
+    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=SCHEDULE["address"], label="测试号")
     key = web.faucet._identity(501) if same_identity else "f" * 64
     monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
-    response = client.post("/api/schedule", json=FORM | {"dueAt": int(time.time()) + 3600})
+    response = client.post("/api/schedule", json=SCHEDULE | {"dueAt": int(time.time()) + 3600})
     assert response.status_code == 200
     assert response.json()["job"]["botAccount"] == 7
     bind = {
         "accountId": 1, "address": OTHER, "label": "改绑",
-        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+        "expectedAddress": SCHEDULE["address"], "expectedLabel": "测试号", "confirmed": True,
     }
     result = client.post("/api/telegram/bind", json=bind)
     assert result.status_code == expected
     assert telegram_accounts.list_accounts()[0]["address"] == (
-        OTHER if expected == 200 else FORM["address"]
+        OTHER if expected == 200 else SCHEDULE["address"]
     )
     runner.assert_not_called()
 
@@ -333,3 +338,33 @@ def test_reject_overlapping_requests_until_first_result(client, runner):
         assert first.result().json()["status"] == "increased"
     runner.assert_called_once()
     assert not web.CLAIM_LOCK.locked()
+
+
+@pytest.mark.parametrize("extra", [{}, {"intervalHours": None}, {"intervalHours": False},
+                                    {"intervalHours": 24}, {"intervalHours": "25"}, {"repeat": False}])
+def test_one_time_form_cannot_authorize_recurring_messages(client, runner, extra):
+    response = client.post("/api/schedule", json=FORM | extra)
+    assert response.status_code == 422
+    assert client.get("/api/schedule").json()["jobs"] == []
+    runner.assert_not_called()
+
+
+def test_multiple_accounts_lock_only_their_own_active_jobs(client, runner):
+    from scripts import telegram_accounts
+
+    due = int(time.time()) + 3600
+    for number, address in enumerate((FORM["address"], OTHER), 1):
+        telegram_accounts.save_login((12345678, "ab" * 16), 500 + number, f"fixture-{number}", address=address)
+        response = client.post("/api/schedule", json=SCHEDULE | {
+            "address": address, "accountId": number, "botAccount": None, "dueAt": due,
+        })
+        assert response.status_code == 200 and len(response.json()["jobs"]) == number
+    one, two = client.get("/api/schedule").json()["jobs"]
+    assert one["accountId"] == 1 and two["accountId"] == 2
+    bind = {"accountId": 2, "address": FORM["address"], "label": "",
+            "expectedAddress": OTHER, "expectedLabel": "", "confirmed": True}
+    assert client.post("/api/telegram/bind", json=bind).status_code == 409
+    response = client.post("/api/schedule/cancel", json={"id": two["id"]})
+    assert response.json()["jobs"] == [one, two | {"status": "cancelled"}]
+    assert client.post("/api/telegram/bind", json=bind).status_code == 200
+    runner.assert_not_called()

@@ -1,10 +1,11 @@
 [project]
 name = "nile-faucet"
-version = "0.2.0"
+version = "0.3.0"
 description = "TRON Nile 和 Shasta 测试币申请与余额查询"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
+    "bcrypt>=5,<6",
     "cryptography>=50,<51",
     "fastapi>=0.161,<1",
     "telethon>=1.42,<2",

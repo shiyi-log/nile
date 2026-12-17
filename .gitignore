@@ -28,6 +28,8 @@ addresses.txt
 addresses.json
 scheduled-claim.json
 scheduled-claim.lock
+scheduled-jobs.json
+scheduled-state.lock
 claim-history/
 wallets/
 frontend/node_modules/

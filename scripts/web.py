@@ -6,18 +6,18 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager, closing, contextmanager
 import logging
+import os
 import re
-import time
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scripts import testnet_faucet as faucet
-from scripts import claim_history, scheduled_claim, telegram_accounts, web_telegram
+from scripts import claim_history, scheduled_claim, telegram_accounts, web_auth, web_telegram
 from scripts.faucet_groups import DEFAULT_GROUP, GROUPS, FaucetGroup, GroupId
 from scripts.networks import NETWORK_ENDPOINTS, USDT_CONTRACTS
 from scripts.tron_readonly import (
@@ -28,17 +28,59 @@ from scripts.web_claim import ClaimResult, run_claim
 ADDRESS_FILE = faucet.APP_DIR.parent / "pem/nile/addresses.txt"
 DIST = faucet.APP_DIR / "frontend/dist"
 CLAIM_LOCK = web_telegram.ACTION_LOCK
+# 领取脚本会继承进程环境，管理员哈希只供网页进程校验登录。
+_ADMIN_HASH = os.environ.pop("NILE_ADMIN_PASSWORD_HASH", None)
+
+
+def _csv_setting(name: str, default: str = "") -> frozenset[str]:
+    """读取逗号分隔的部署配置，并忽略空白项。"""
+    value = os.environ.get(name, default)
+    return frozenset(item.strip() for item in value.split(",") if item.strip())
+
+
+def _allowed_hosts() -> frozenset[str]:
+    # 默认仍只允许本机访问，生产环境通过环境变量追加反向代理域名。
+    return _csv_setting("NILE_ALLOWED_HOSTS", "localhost,127.0.0.1")
+
+
+def _public_origins() -> frozenset[str]:
+    return _csv_setting("NILE_PUBLIC_ORIGINS")
+
+
+def _requires_auth() -> bool:
+    return bool(
+        _ADMIN_HASH is not None or "NILE_ADMIN_PASSWORD_HASH" in os.environ
+        or _allowed_hosts() - web_auth.LOCAL_HOSTS or _public_origins()
+        or os.environ.get("NILE_TRUST_PROXY", "0") != "0"
+    )
+
+
+def _request_origin(request: Request, host: str) -> str:
+    scheme = request.url.scheme
+    # 只有显式启用可信反向代理时才采信转发协议，避免伪造 Origin 校验结果。
+    if os.environ.get("NILE_TRUST_PROXY") == "1":
+        forwarded = request.headers.getlist("x-forwarded-proto")
+        if forwarded:
+            scheme = "https" if forwarded == ["https"] else "http"
+    return f"{scheme}://{host}"
+
+
+def _host_allowed(host: str) -> bool:
+    allowed = _allowed_hosts()
+    if host in allowed:
+        return True
+    hostname, separator, port = host.rpartition(":")
+    return bool(
+        separator and port.isdigit() and len(port) <= 5 and 0 < int(port) <= 65535 and hostname in allowed
+    )
 
 
 def _run_due() -> None:
-    job = scheduled_claim.public_state()
-    if not job or job["status"] not in ("running", "pending") or job["dueAt"] > time.time():
-        return
     if not CLAIM_LOCK.acquire(blocking=False):
         return
     try:
         if not web_telegram.session.pending:
-            scheduled_claim.run_due(job["id"])
+            scheduled_claim.run_due()
     finally:
         CLAIM_LOCK.release()
 
@@ -58,6 +100,9 @@ async def _watch_schedule(stop: asyncio.Event) -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    required = _requires_auth()
+    password_hash = os.environ.pop("NILE_ADMIN_PASSWORD_HASH", _ADMIN_HASH)
+    _app.state.admin_auth = web_auth.AdminAuth(required=required, password_hash=password_hash or "")
     stop = asyncio.Event()
     worker = asyncio.create_task(_watch_schedule(stop))
     try:
@@ -68,22 +113,33 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(openapi_url=None, redirect_slashes=False, lifespan=_lifespan)
+app.state.admin_auth = web_auth.AdminAuth(required=False, password_hash="")
+app.include_router(web_auth.router)
 app.include_router(web_telegram.router)
 
 
-def _error(status: int, detail: str) -> JSONResponse:
-    return JSONResponse({"detail": detail}, status_code=status)
+def _error(status: int, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status_code=status, headers=headers)
 
 
-@app.middleware("http")
-async def local_only(request: Request, call_next):
+def _guard(request: Request) -> JSONResponse | None:
     headers = request.headers
     host = headers.get("host", "")
-    if len(headers.getlist("host")) != 1 or not re.fullmatch(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", host):
-        return _error(403, "请在本机访问水龙头。")
+    if len(headers.getlist("host")) != 1 or not _host_allowed(host):
+        return _error(403, "当前访问地址未被允许。")
+    path = request.scope["path"]
+    method = request.method
+    auth = request.app.state.admin_auth
+    origin = _request_origin(request, host)
+    if auth.required:
+        if method == "GET" and path == "/healthz" and host.split(":")[0] in web_auth.LOCAL_HOSTS:
+            return None
+        if not origin.startswith("https://") or (_public_origins() and origin not in _public_origins()):
+            return _error(403, "请通过配置的 HTTPS 入口访问。")
     if request.method == "POST":
-        origin = f"{request.url.scheme}://{host}"
-        if headers.getlist("origin") != [origin] or headers.getlist("x-nile-client") != ["web"]:
+        if headers.getlist("origin") != [origin]:
+            return _error(403, "请从当前水龙头页面发起操作。")
+        if headers.getlist("x-nile-client") != ["web"]:
             return _error(403, "请从当前水龙头页面发起操作。")
         if headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
             return _error(415, "请使用 JSON 提交参数。")
@@ -91,19 +147,46 @@ async def local_only(request: Request, call_next):
         length = headers.get("content-length", "")
         if "transfer-encoding" in headers or not re.fullmatch("[0-9]{1,4}", length) or int(length) > 2048:
             return _error(413, "请求内容过长或缺少长度。")
+    if _requires_auth() and not auth.required:
+        return _error(503, "管理员认证未就绪。")
+    if not auth.required:
+        return None
+    # 默认保护所有业务路径。只放行精确的登录入口和单层静态文件名。
+    if method in {"GET", "HEAD"} and (
+        path in {"/", "/login", "/index.html", "/drop.svg", "/api/auth/session"}
+        or re.fullmatch(r"/assets/[A-Za-z0-9_-]+\.[a-zA-Z0-9]+", path)
+    ):
+        return None
+    if method == "POST" and path in {"/api/auth/login", "/api/auth/logout"}:
+        return None
+    if not auth.session(request).authenticated:
+        return _error(401, "请先登录管理后台。")
+    return None
 
-    response = await call_next(request)
+
+@app.middleware("http")
+async def protect_web(request: Request, call_next):
+    response = _guard(request)
+    if response is None:
+        response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    """提供不读取账号和预约状态的存活检查。"""
+    return {"status": "ok"}
 
 
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, error: StarletteHTTPException):
     if isinstance(error, HTTPException):
-        return _error(error.status_code, error.detail)
+        return _error(error.status_code, error.detail, error.headers)
     default = {400: "请求内容无效。", 404: "找不到该页面或接口。", 405: "请求方法不正确。"}
     return _error(error.status_code, default.get(error.status_code, "请求处理失败。"))
 
@@ -116,6 +199,8 @@ async def unexpected_error(request: Request, error: Exception):
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request: Request, error: RequestValidationError):
     # 不返回校验失败的原始输入，避免误粘贴的私密信息回显。
+    if request.url.path.startswith("/api/auth/"):
+        return _error(422, "请核对登录请求参数。")
     prompts = {
         "address": "请输入有效的 TRON 测试网公开地址，检查格式及校验和。",
         "network": "请选择 Nile 或 Shasta 测试网。",
@@ -127,6 +212,7 @@ async def invalid_request(request: Request, error: RequestValidationError):
         "label": "请填写不超过 32 个字符的账号备注。",
         "confirmed": "请先确认向 Telegram 群公开发送领取指令。",
         "dueAt": "请选择有效的预约时间。",
+        "intervalHours": "请刷新页面并确认每 25 小时循环执行。",
         "apiId": "请输入有效的 Telegram API ID。",
         "apiHash": "Telegram API Hash 应为 32 位十六进制字符。",
         "phone": "请输入包含国家码的国际格式手机号。",
@@ -204,6 +290,9 @@ class Claim(Selection):
 
 class Schedule(Claim):
     due_at: int | None = Field(default=None, alias="dueAt", gt=0, le=scheduled_claim.MAX_DUE_AT)
+
+    # 旧页面仅确认过单次申请，拒绝将缺少周期的请求当作循环授权。
+    interval_hours: int = Field(alias="intervalHours", ge=25, le=25)
 
     @field_validator("due_at")
     @classmethod
@@ -360,12 +449,16 @@ def _claim_operation():
 class Job(Selection):
     id: str
     dueAt: int
+    intervalHours: Literal[25] | None
+    stopRequested: bool
+    lastDueAt: int | None
     status: Literal["pending", "running", "finished", "cancelled", "expired"]
     result: ClaimResult | None
 
 
 class ScheduleResponse(BaseModel):
     job: Job | None
+    jobs: list[Job]
 
 
 class CancelJob(BaseModel):
@@ -376,7 +469,8 @@ class CancelJob(BaseModel):
 @app.get("/api/schedule")
 def schedule() -> ScheduleResponse:
     try:
-        return ScheduleResponse(job=scheduled_claim.public_state())
+        jobs = scheduled_claim.public_jobs()
+        return ScheduleResponse(job=jobs[0] if jobs else None, jobs=jobs)
     except faucet.FaucetError as exc:
         raise HTTPException(500, str(exc)) from None
 
@@ -386,18 +480,19 @@ def reserve(selection: Schedule) -> ScheduleResponse:
     if selection.bot_account is None:
         _require_standalone(selection)
     with _claim_operation():
-        return ScheduleResponse(job=scheduled_claim.reserve(
+        job = scheduled_claim.reserve(
             network=selection.network, address=selection.address, asset=selection.asset,
             below=selection.below, bot_account=selection.bot_account, group=selection.group,
             due_at=selection.due_at, account_id=selection.account_id,
-        ))
+        )
+        return ScheduleResponse(job=job, jobs=scheduled_claim.public_jobs())
 
 
 @app.post("/api/schedule/cancel")
 def cancel(data: CancelJob) -> ScheduleResponse:
-    # 登录验证码等待期间同样允许取消尚未执行的预约。
+    # 正在申请时也可登记停止，当前轮完成后不再继续。
     try:
-        return ScheduleResponse(job=scheduled_claim.cancel(data.id))
+        return ScheduleResponse(job=scheduled_claim.cancel(data.id), jobs=scheduled_claim.public_jobs())
     except faucet.FaucetError as exc:
         raise HTTPException(409, str(exc)) from None
 
@@ -452,6 +547,10 @@ def claim(selection: Claim) -> ClaimResponse:
 
 
 if DIST.is_dir():
+    @app.get("/login")
+    def login_page() -> FileResponse:
+        return FileResponse(DIST / "index.html", media_type="text/html")
+
     app.frontend("/", directory=DIST)
 else:
     @app.get("/")

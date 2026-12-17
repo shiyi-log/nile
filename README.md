@@ -1,6 +1,6 @@
 # Nile Faucet · TRON 测试网水龙头
 
-通过本地网页或命令行，在 **Nile 和 Shasta** 上查询 TRX 和测试 USDT 余额、预览 Telegram 领取指令，或在确认后向开发者群申请测试币。两个入口共用本地冷却记录，支持单币余额阈值和双币申请。网页还支持单次预约。
+通过本地网页或命令行，在 **Nile 和 Shasta** 上查询 TRX 和测试 USDT 余额、预览 Telegram 领取指令，或在确认后向开发者群申请测试币。两个入口共用本地冷却记录，支持单币余额阈值和双币申请。网页支持多条定时任务，每 25 小时循环领取，直到手动停止。
 
 本项目是非官方客户端，仅支持测试网。**请只提供钱包公开地址，切勿输入钱包私钥或助记词。** 申请还需使用有群发言权限的 Telegram 个人账号。 测试币由群内水龙头发放，Telegram 发送成功和链上到账需要分别核对。
 
@@ -21,7 +21,7 @@ uv sync --locked
 | [预览指令](#命令行) | 测试网公开地址 | 离线生成命令 |
 | [查询余额](#命令行) | 公开地址和 `--check` | 将地址发给所选测试网节点 |
 | [申请测试币](#申请测试币) | 已登录的 Telegram 个人账号、目标群发言权限和 `--claim` | 公开发送账号和收款地址 |
-| [预约一次](#定时任务) | 在本地网页选择时间并确认预约 | 到期时尝试在选定群组申请一次 |
+| [定时领取](#定时任务) | 在网页选择首次执行时间并确认 | 每 25 小时尝试在选定群组申请，直到手动停止 |
 
 其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。独立使用无需额外的 Bot 项目或本地钱包文件。
 
@@ -47,9 +47,56 @@ docker compose ps
 - 本机专用的代理、网络等设置可写到未跟踪的 `compose.local.yaml`，将其追加到 `COMPOSE_FILE` 中，用冒号分隔。更改配置后运行 `docker compose up -d --wait web`。
 - macOS 与容器间的文件锁可能彼此独立。Docker 运行期间请将登录、领取及预约操作统一放在容器内，避免和宿主机脚本同时写入。命令行可用 `docker compose exec web ./faucet.sh` 并附上网络、地址、币种等参数。例如离线预览可执行 `docker compose exec web ./faucet.sh --network nile --asset both --address T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm`。
 
+## AWS 云服务器部署
+
+`compose.production.yaml` 适用于单管理员使用的公网入口。它把网页容器放在 Docker 专用网络，由 Caddy 提供 HTTPS，由应用校验管理员密码和会话。生产环境只运行一个 `web` 实例，管理员会话、预约任务和 Telegram 登录流程都依赖单进程状态。
+
+上线前准备以下条件。
+
+- 准备一台已安装 Docker Compose v2 的 AWS EC2，并将域名的 A 或 AAAA 记录指向它。
+- 安全组只开放 80、443 和受限的 SSH 来源。应用端口 2250 不应开放。
+- 使用全新的 `$HOME/.config/heyue-testnet-faucet`，不要把个人电脑上的 Telegram 会话、预约或历史目录复制到线上。
+- 在可信设备上生成 Caddy bcrypt 密码哈希。只把哈希写入服务器配置，不要把明文密码提交到仓库。
+
+在服务器项目目录创建未跟踪的 `.env.production`，内容可参考下面的字段。`NILE_PUBLIC_ORIGINS` 必须包含完整的 HTTPS Origin，不能填路径或末尾斜杠。
+
+```dotenv
+NILE_UID=1000
+NILE_GID=1000
+NILE_DOMAIN=faucet.example.com
+NILE_ALLOWED_HOSTS=faucet.example.com
+NILE_PUBLIC_ORIGINS=https://faucet.example.com
+# 粘贴完整哈希，保留单引号和原始美元符号。
+NILE_ADMIN_PASSWORD_HASH='替换为完整的 bcrypt 哈希'
+```
+
+可在可信设备执行 `docker run --rm -it caddy:2.10-alpine caddy hash-password --algorithm bcrypt` 生成哈希。环境文件权限设为 `600`，仅传给网页应用。确认域名解析和安全组生效后，在服务器执行以下命令。
+
+```bash
+(umask 077 && mkdir -p "$HOME/.config/heyue-testnet-faucet")
+docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml config --quiet
+docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml up -d --build --wait
+docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml ps
+```
+
+Caddy 会自动申请和续期域名证书，并把 HTTP 重定向到 HTTPS。访问 `https://faucet.example.com/login`，使用用户名 `admin` 和生成哈希时对应的密码登录。会话保存在服务端内存，有效期 8 小时，重启网页服务后需重新登录。侧栏「退出登录」会吊销本次登录会话。管理员退出不会删除 Telegram 登录、修改预约或清除申请历史。来自同一来源的连续失败尝试每分钟最多 5 次。
+
+从旧版 Basic Auth 升级时，先把原 bcrypt 哈希交给新版 `web`，验证未登录请求业务接口返回 401、管理员可以登录，再移除 Caddy 对本站的 `basic_auth`。回退到旧应用前先恢复 Caddy 认证，避免出现无保护时段。仅本机使用的默认配置继续免登录。
+
+公网可匿名读取会话状态。业务接口和公网健康检查需登录，容器的回环存活检查保持可用。下列第一条命令查看登录状态，第二条应返回 401。
+
+```bash
+curl --fail https://faucet.example.com/api/auth/session
+curl --silent --output /dev/null --write-out '%{http_code}\n' https://faucet.example.com/api/state
+```
+
+升级前先执行 `docker image tag nile-faucet:local nile-faucet:before-upgrade` 保留当前回退镜像，再停止 `web`，归档 `$HOME/.config/heyue-testnet-faucet`，并确认归档可读。升级失败、版本不符、健康检查失败或关键业务路径异常时，停止继续切换，把 `nile-faucet:before-upgrade` 恢复为 `nile-faucet:local`，再按同一入口验证。当前版本没有数据库迁移，仍需保护预约、冷却和历史文件的一致性。
+
+生产环境不要使用 `compose.local.yaml`、宿主机代理配置或本机 `.env`。没有域名、TLS 证书、目标实例或 SSH 访问条件时，只能完成本地构建和配置检查，不能把服务标记为已上线。
+
 ## 独立网页
 
-在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。按 Ctrl+C 可停止服务。
+在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。使用 Git 从旧版本更新时，请先在 `frontend/` 下执行 `pnpm install --frozen-lockfile && pnpm build`，避免沿用旧页面。GitHub Release 附件 `nile-v0.3.0.tar.gz` 已含预构建网页。使用 GitHub 自动生成的源码包时需要自行构建。按 Ctrl+C 可停止服务。
 
 ```bash
 ./web.sh
@@ -62,7 +109,7 @@ docker compose ps
 - **领取群组**可切换至中文 1 群或中文 2 群。点「打开群组」可在 Telegram 中查看所选群，用发送账号手动加入。切换群组不会重置冷却，也不会改变已有预约或历史记录中的群组。重置表单后恢复英文群。
 - **地址簿**从 `../pem/nile/addresses.txt` 读取公开地址，每行一个，按文件顺序编号。可以按编号或地址搜索。无清单时可手动输入地址。请勿粘贴私钥或助记词。
 - **申请测试币**会先检查本地账号配置。请核对弹窗里的网络、账号、群组和指令。点击「确认发送」会立即调用领取脚本。发送后会公开个人账号与接收地址。群权限和实际额度由 Telegram 与水龙头决定。页面显示的「可申请」只代表本地冷却已结束。
-- **[操作记录](http://127.0.0.1:2250/#history)** 展示最近一次预约和本机最近 50 次申请。网页、命令行 `--claim` 和实际执行的定时任务共用 `~/.config/heyue-testnet-faucet/claim-history/`。每次双币申请占一条，预览、查余额、登录、取消或已过期未执行的预约不会产生申请记录。
+- **[操作记录](http://127.0.0.1:2250/#history)** 展示已结束的定时任务和最近 50 次申请。网页、命令行 `--claim` 和实际执行的定时任务共用 `~/.config/heyue-testnet-faucet/claim-history/`。每次双币申请占一条，预览、查余额、登录、取消或已过期未执行的预约不会产生申请记录。
 
 ### 本机申请历史
 
@@ -72,15 +119,13 @@ docker compose ps
 
 ### 定时任务
 
-从首页「设置定时任务」或侧栏[定时任务](http://127.0.0.1:2250/#schedule)进入。选择账号、网络、群组、地址和币种，按浏览器显示的时区填写未来时间。存在冷却时可以点击「使用最早时间」填入冷却结束后 1 分钟的时间。无冷却时也能指定未来时间。点「设置定时任务」会先预检账号，核对时间和指令并点击「确认预约」后才保存。任务开始前可在定时任务页取消。
+从首页或侧栏进入[定时任务](http://127.0.0.1:2250/#schedule)。每条任务独立选择账号、网络、群组、固定地址、币种和条件。按浏览器时区填写首次执行时间，点击「添加定时任务」，核对发送账号、指令和循环频率后点击「确认预约」。可以继续添加其他任务。账号、网络和币种重叠且计划时刻相同的任务不能重复添加。
 
-#### 冷却后自动领取
-
-选中的币种仍有冷却时间时，点击「冷却后自动领取」，核对账号、群组、网络、地址、币种、条件和预计执行时间，再点击「确认预约」。预约使用确认时选定的群组，旧版未记录群组的预约仍发往英文群。本机同时只保留一个待执行的预约。预约只执行一次，不会每天重复。单币按该币种的冷却时间计算，双币按较晚的时间计算，均预留 60 秒。
-
-预约写入 `~/.config/heyue-testnet-faucet/scheduled-claim.json`。关闭浏览器不会取消预约。请保持电脑唤醒、联网，并保持 Docker 容器或本地网页服务运行。服务每隔约 5 秒检查一次，重启后会读取原预约。超过预约时间 4 小时仍未启动则过期。可在首页点击「取消预约」并确认取消，清空操作记录不会取消预约。
-
-执行前会重新核对账号和冷却时间，换号后不会改用新账号。因临时禁言、发送失败、执行中断或结果不明而结束时，不自动重发。首页展示最近一次预约状态及结果，新预约会替换上次已结束的记录。若在其他设备或 Telegram 中手动申请过，请先核对群回复，必要时取消原预约。
+- 首次时间决定后续每一轮。今天 09:00 首次执行，下一轮是明天 10:00（同一时区且没有夏令时切换）。每轮间隔固定为 90,000 秒。双币分别申请 TRX 与 USDT。
+- 如果仍在冷却，点「使用最早时间」或首页「冷却后自动领取」即可选择冷却结束后 1 分钟。双币按较晚的冷却时间计算。两个入口创建的都是循环任务。
+- 在「定时任务」中查看所有活动任务、下次时间和上轮结果。点对应任务的「停止任务」并确认，只停止这一条。已经开始的申请会完成，之后不再执行。清空申请记录、退出管理员账号或关闭浏览器都不会停止任务。已停止的循环任务保留最近 50 条，活动任务和升级前的旧预约全部保留。
+- 网页服务需持续运行并联网。服务约每 5 秒检查一次，按计划时间串行处理。错过超过 4 小时的轮次会跳过。每轮重新核对账号、绑定地址和冷却。发生禁言、失败或中断时不重试该轮，后续仍按计划执行。若结果未确认，请核对群回复及余额，必要时手动停止。
+- 新任务保存于 `~/.config/heyue-testnet-faucet/scheduled-jobs.json`，升级前已确认的 `scheduled-claim.json` 仍按原计划执行后结束，不会自动转为循环。升级时请备份整个状态目录。回退旧版本会暂停新循环，恢复新版前应核对任务和冷却，避免在其他实例重复启动。
 
 ### 账号登录与 API 设置
 

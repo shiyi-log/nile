@@ -84,8 +84,9 @@ export function useFaucet() {
   const confirmation = shallowRef<{
     data: RequestData; message: string; commands: string[]; dueAt?: number; customTime?: boolean
   }>()
-  const job = shallowRef<ScheduledJob | null>(null)
-  const scheduled = computed(() => job.value?.status === 'pending' || job.value?.status === 'running')
+  const jobs = shallowRef<ScheduledJob[]>([])
+  const activeJobs = computed(() => jobs.value.filter(job => job.status === 'pending' || job.status === 'running'))
+  const endedJobs = computed(() => jobs.value.filter(job => job.status !== 'pending' && job.status !== 'running'))
   let jobVersion = 0
   const accountUntil = shallowRef<Record<Coin, number>>()
   const cooldownIssue = shallowRef('')
@@ -127,12 +128,11 @@ export function useFaucet() {
   const dueAt = computed(() => {
     const asset = selection.value.asset
     const wait = asset === 'both' ? Math.max(remaining.value.trx, remaining.value.usdt) : remaining.value[asset]
-    return wait && !scheduled.value ? now.value + wait + 60 : undefined
+    return wait ? now.value + wait + 60 : undefined
   })
   function allowed(reserve: boolean, time?: number) {
     if (!canApply.value) return false
     if (!reserve) return !cooling.value
-    if (scheduled.value) return false
     if (time === undefined) return dueAt.value !== undefined
     return Number.isSafeInteger(time) && time > now.value && time >= (dueAt.value ?? 0)
   }
@@ -150,7 +150,7 @@ export function useFaucet() {
     try {
       const version = jobVersion
       const [state, schedule] = await Promise.all([api.state(), api.schedule()])
-      if (jobVersion === version) job.value = schedule.job
+      if (jobVersion === version) jobs.value = schedule.jobs
       const firstLoad = !settings.value
       settings.value = state
       if (selection.value.botAccount === null) {
@@ -210,14 +210,14 @@ export function useFaucet() {
     }
   }
 
-  async function changeSchedule(action: () => Promise<{ job: ScheduledJob }>) {
+  async function changeSchedule(action: () => Promise<{ jobs: ScheduledJob[] }>) {
     if (busy.value) return
     warning.value = ''
     busy.value = 'schedule'
     try {
       const response = await action()
       jobVersion++
-      job.value = response.job
+      jobs.value = response.jobs
     } catch (error) {
       warning.value = message(error)
       void refresh()
@@ -227,7 +227,7 @@ export function useFaucet() {
   }
 
   function cancelSchedule(id: string) {
-    if (job.value?.status === 'pending' && job.value.id === id) {
+    if (activeJobs.value.some(item => item.id === id && !item.stopRequested)) {
       return changeSchedule(() => api.cancelSchedule(id))
     }
   }
@@ -237,8 +237,9 @@ export function useFaucet() {
     if (!pending || busy.value || pending.data !== selection.value || !canConfirm.value) return
     confirmation.value = undefined
     if (pending.dueAt !== undefined) {
-      // 自选时间按确认的一刻传递，冷却后预约仍由服务端基于当前账号重新计算。
-      await changeSchedule(() => api.reserve(pending.data, pending.customTime ? pending.dueAt : undefined))
+      // 两个入口都提交确认框中的首次时间，服务端会再次校验冷却。
+      const firstDue = pending.dueAt
+      await changeSchedule(() => api.reserve(pending.data, firstDue))
       return
     }
     busy.value = 'claim'
@@ -266,7 +267,7 @@ export function useFaucet() {
   return {
     settings, serviceError, addressList, groups, groupById, selection, ...preview, ...balance, warning, usable, canApply, cooldownIssue, busy,
     remaining, cooling, confirmation, latest, history, refresh, reset, update, prepare, submit,
-    job, scheduled, now, dueAt, canConfirm, cancelSchedule,
+    activeJobs, endedJobs, now, dueAt, canConfirm, cancelSchedule,
     historyIssue, loadingHistory, clearingHistory, refreshHistory, clearHistory,
   }
 }

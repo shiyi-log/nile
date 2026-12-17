@@ -52,7 +52,10 @@ export interface HistoryEntry {
 export interface ScheduledJob extends RequestData {
   id: string
   dueAt: number
-  status: 'pending' | 'running' | 'finished' | 'cancelled' | 'expired'
+  intervalHours: 25 | null
+  lastDueAt: number | null
+  stopRequested: boolean
+  status: 'pending' | 'running' | 'cancelled' | 'finished' | 'expired'
   result: Result | null
 }
 
@@ -88,6 +91,19 @@ export class RequestError extends Error {
   }
 }
 
+export interface AdminSession {
+  required: boolean
+  authenticated: boolean
+  username: string | null
+  expiresAt: number | null
+}
+
+export const admin = {
+  session: () => request<AdminSession>('auth/session'),
+  login: (username: string, password: string) => request<AdminSession>('auth/login', { username, password }),
+  logout: () => request<AdminSession>('auth/logout', {}),
+}
+
 async function request<T>(path: string, data?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch('/api/' + path, {
     method: data ? 'POST' : 'GET',
@@ -97,8 +113,11 @@ async function request<T>(path: string, data?: object, signal?: AbortSignal): Pr
     signal,
   }).catch((error) => {
     if (signal?.aborted) throw error
-    throw new Error('无法连接本地服务，请检查服务状态。')
+    throw new Error('无法连接服务，请检查网络后重试。')
   })
+  if (response.status === 401 && !path.startsWith('auth/')) {
+    window.dispatchEvent(new Event('nile:unauthorized'))
+  }
   const payload = await response.json().catch(() => null)
   if (!response.ok || !payload) {
     throw new RequestError(response.status, typeof payload?.detail === 'string' ? payload.detail : '本地服务未返回有效结果。')
@@ -135,10 +154,10 @@ export const api = {
   history: (signal: AbortSignal) => request<{ entries: HistoryEntry[] }>('history', undefined, signal),
   clearHistory: (ids: string[]) =>
     request<{ entries: HistoryEntry[] }>('history/clear', { confirmed: true, ids }),
-  schedule: () => request<{ job: ScheduledJob | null }>('schedule'),
-  reserve: (data: RequestData, dueAt?: number) =>
-    request<{ job: ScheduledJob }>('schedule', { ...data, dueAt, confirmed: true }),
-  cancelSchedule: (id: string) => request<{ job: ScheduledJob }>('schedule/cancel', { id }),
+  schedule: () => request<{ jobs: ScheduledJob[] }>('schedule'),
+  reserve: (data: RequestData, dueAt: number) =>
+    request<{ job: ScheduledJob; jobs: ScheduledJob[] }>('schedule', { ...data, dueAt, intervalHours: 25, confirmed: true }),
+  cancelSchedule: (id: string) => request<{ job: ScheduledJob; jobs: ScheduledJob[] }>('schedule/cancel', { id }),
   preview: (data: RequestData, signal: AbortSignal) =>
     request<{ commands: string[] }>('preview', data, signal),
   cooldown: (data: RequestData, signal: AbortSignal) =>
