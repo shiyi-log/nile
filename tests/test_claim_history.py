@@ -1,6 +1,7 @@
 """只用临时目录和模拟调用验证本机共享历史。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
@@ -89,6 +90,49 @@ def test_concurrent_writes_keep_latest_fifty_and_clear_only_confirmed_snapshot(c
     response = client.post("/api/history/clear", json={"ids": ids[-50:], "confirmed": True})
     assert [row["id"] for row in response.json()["entries"]] == [survivor]
     assert until.read_text() == "1800000000" and original.read_text() == "existing"
+
+
+def test_history_clear_and_writes_respect_shared_faucet_lock(client):
+    identifier = history.record("cli", DATA, RESULT, timestamp=TIME)
+    acquired = Event()
+    release = Event()
+    finished = Event()
+    response = []
+
+    def hold_faucet_lock():
+        with history._history_lock():
+            acquired.set()
+            assert release.wait(timeout=2)
+
+    worker = Thread(target=hold_faucet_lock)
+    worker.start()
+    assert acquired.wait(timeout=2)
+    clearer = Thread(target=lambda: (response.append(client.post(
+        "/api/history/clear", json={"ids": [identifier], "confirmed": True},
+    )), finished.set()))
+    clearer.start()
+    try:
+        assert not finished.wait(timeout=0.05)
+        assert history.read_history().entries[0].id == identifier
+        wrote = Event()
+        result = []
+
+        def write_while_locked():
+            result.append(history.record("cli", DATA, RESULT, timestamp=TIME + 1))
+            wrote.set()
+
+        writer = Thread(target=write_while_locked)
+        writer.start()
+        assert not wrote.wait(timeout=0.05)
+    finally:
+        release.set()
+        worker.join(timeout=2)
+    clearer.join(timeout=2)
+    writer.join(timeout=2)
+    assert response[0].status_code == 200
+    assert result[0]
+    # 清理与并发写入串行化，不会删掉清理请求确认后创建的新记录。
+    assert {entry.id for entry in history.read_history().entries} <= {result[0]}
 
 
 @pytest.mark.parametrize("changes", [{"ids": ["../file"]}, {"ids": []}, {"confirmed": 1},

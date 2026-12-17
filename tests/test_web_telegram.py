@@ -1,6 +1,7 @@
 """网页独立登录的离线测试，登录资料和模拟账号全部位于临时目录。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -179,6 +180,30 @@ def test_bind_legacy_account_then_rebind_with_confirmation(client):
     assert telegram_accounts.list_accounts()[0]["address"] == ADDRESS
     assert post(client, "bind", BIND | {"address": OTHER})["address"] == OTHER
     assert telegram_accounts.profile(1) == original
+
+
+def test_concurrent_bind_requests_preserve_both_account_changes(client, first_account):
+    second_id = telegram_accounts.save_login(
+        (int(API["apiId"]), API["apiHash"]), 502, "fixture-second",
+        address=OTHER, label="备用",
+    )
+    assert second_id == 2
+    requests = [
+        BIND | {"accountId": 1, "address": OTHER, "label": "主账号改址"},
+        BIND | {"accountId": 2, "address": ADDRESS, "label": "备用改址"},
+    ]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda body: client.post("bind", json=body), requests))
+    assert sorted(response.status_code for response in responses) in ([200, 200], [200, 409])
+    for request, response in zip(requests, responses):
+        if response.status_code == 409:
+            assert "正在领取或处理账号操作" in response.json()["detail"]
+            assert client.post("bind", json=request).status_code == 200
+    records = {record["id"]: record for record in telegram_accounts.list_accounts()}
+    assert records == {
+        1: {"id": 1, "address": OTHER, "label": "主账号改址"},
+        2: {"id": 2, "address": ADDRESS, "label": "备用改址"},
+    }
 
 
 @pytest.mark.parametrize("patch", [

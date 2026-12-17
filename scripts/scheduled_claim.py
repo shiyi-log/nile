@@ -165,15 +165,24 @@ def _unknown() -> ClaimResult:
     )
 
 
-def _finish(job: _Job, result: ClaimResult, *, started: int | None = None) -> dict:
+def _record_finished(job: _Job, result: ClaimResult, *, started: int | None = None) -> None:
+    # 预约状态先落盘，不能因历史写入失败而重发领币命令。
+    try:
+        data = job.model_dump(mode="json", exclude={"accountKey"})
+        claim_history.record(
+            "scheduled", {key: data.get(key) for key in claim_history.Selection.model_fields},
+            result, timestamp=started or job.dueAt * 1000, entry_id=job.id,
+        )
+    except Exception:
+        pass
+
+
+def _finish(job: _Job, result: ClaimResult, *, started: int | None = None, write_history: bool = True) -> dict:
     job.status = "finished"
     job.result = result
     state = _store(job)
-    # 先保存预约终态，再记入历史。未执行就取消或过期的预约不算申请。
-    claim_history.record(
-        "scheduled", {key: state.get(key) for key in claim_history.Selection.model_fields},
-        ClaimResult.model_validate(state["result"]), timestamp=started or job.dueAt * 1000, entry_id=job.id,
-    )
+    if write_history:
+        _record_finished(job, result, started=started)
     return state
 
 
@@ -194,6 +203,7 @@ def run_due(job_id: str | None = None) -> dict | None:
         except BlockingIOError:
             return public_state()
 
+        recovered: tuple[_Job, ClaimResult, dict] | None = None
         with faucet._locked():
             # 上一次读取后，用户可能已经取消了旧任务并创建了另一条预约。
             job = _read()
@@ -201,12 +211,20 @@ def run_due(job_id: str | None = None) -> dict | None:
                 return job.public() if job else None
             if job.status == "running":
                 # 能获取执行锁却残留 running，说明先前执行者已退出，不能再发。
-                return _finish(job, _unknown())
+                uncertain = _unknown()
+                recovered = (job, uncertain, _finish(job, uncertain, write_history=False))
             if time.time() > job.dueAt + GRACE_SECONDS:
-                job.status = "expired"
-                return _store(job)
-            job.status = "running"
-            _store(job)
+                if recovered is None:
+                    job.status = "expired"
+                    return _store(job)
+            elif recovered is None:
+                job.status = "running"
+                _store(job)
+
+        if recovered is not None:
+            recovered_job, result, state = recovered
+            _record_finished(recovered_job, result)
+            return state
 
         # 只有持执行锁的进程能更改 running，领取和登录占用水龙头锁时仍可写回结果。
         started = claim_history.timestamp_ms()

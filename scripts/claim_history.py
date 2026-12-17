@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import fcntl
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import secrets
@@ -110,6 +112,20 @@ def _directory(*, create: bool = False) -> Path:
     return folder
 
 
+@contextmanager
+def _history_lock():
+    # 历史记录写入和清理可在申请完成后并发发生，使用专用阻塞锁串行化这些文件操作。
+    folder = _directory(create=True)
+    path = folder / "history.lock"
+    if path.is_symlink():
+        raise ValueError("申请记录锁路径无效")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "r+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def _paths(folder: Path) -> list[Path]:
     # 文件名前缀为固定长度的毫秒时间，查询和保留上限均以申请时间为准。
     if not folder.exists():
@@ -136,10 +152,11 @@ def read_history() -> History:
 
 def clear_history(ids: set[str]) -> History:
     # 只移除用户确认过的记录，并发到达的新申请继续保留。
-    for path in _paths(_directory()):
-        if path.stem.split("-")[1] in ids:
-            path.unlink(missing_ok=True)
-    return read_history()
+    with _history_lock():
+        for path in _paths(_directory()):
+            if path.stem.split("-")[1] in ids:
+                path.unlink(missing_ok=True)
+        return read_history()
 
 
 def _filename(entry: Entry) -> str:
@@ -147,11 +164,13 @@ def _filename(entry: Entry) -> str:
 
 
 def store(entry: Entry) -> None:
-    folder = _directory(create=True)
-    path = folder / _filename(entry)
-    faucet._save(path, entry.model_dump_json())
-    for old in _paths(folder)[LIMIT:]:
-        old.unlink(missing_ok=True)
+    # 写入、保留上限清理和用户确认清理共用同一把跨进程文件锁。
+    with _history_lock():
+        folder = _directory(create=True)
+        path = folder / _filename(entry)
+        faucet._save(path, entry.model_dump_json())
+        for old in _paths(folder)[LIMIT:]:
+            old.unlink(missing_ok=True)
 
 
 def record(source: Source, data: dict, result: ClaimResult, *, timestamp: int, entry_id: str | None = None) -> str | None:
@@ -163,7 +182,7 @@ def record(source: Source, data: dict, result: ClaimResult, *, timestamp: int, e
         )
         store(entry)
         return entry.id
-    except (OSError, ValueError):
+    except (OSError, ValueError, faucet.FaucetError):
         logger.warning("未能保存本机申请记录，请核对目录权限。请勿重复提交。")
         return None
 

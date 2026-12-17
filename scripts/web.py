@@ -414,6 +414,8 @@ def clear_history(payload: ClearHistory) -> claim_history.History:
         raise HTTPException(422, "请确认要清空的申请记录。")
     try:
         return claim_history.clear_history(set(payload.ids))
+    except faucet.FaucetError:
+        raise HTTPException(409, "水龙头正在处理申请或预约，请稍后再清理历史记录。") from None
     except (OSError, ValueError):
         raise HTTPException(500, "无法清空本机申请记录，请刷新后核对。") from None
 
