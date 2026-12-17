@@ -34,6 +34,7 @@ type FaucetOptions = {
   cooldowns?: Record<number, Record<string, { trx: number; usdt: number }>>
   entries?: HistoryEntry[]
   accounts?: TelegramAccount[]
+  jobs?: ScheduledJob[]
 }
 
 function mockAccount(id: number, address: string, until = 0): TelegramAccount {
@@ -46,7 +47,7 @@ function mockAccount(id: number, address: string, until = 0): TelegramAccount {
 async function openFaucet(
   page: Page,
   outcome: keyof typeof outcomes = 'failed',
-  { configured = false, cooldowns = {}, entries = [], accounts = [] }: FaucetOptions = {},
+  { configured = false, cooldowns = {}, entries = [], accounts = [], jobs = [] }: FaucetOptions = {},
 ) {
   const calls = {
     preview: [] as unknown[],
@@ -56,7 +57,6 @@ async function openFaucet(
     telegram: [] as { action: string; data: unknown }[],
   }
   let pending: TelegramAccount | undefined
-  let job: ScheduledJob | null = null
   const status = () => ({ configured, loggedIn: !!accounts.length, apiIdHint: configured ? '****42' : null })
   function accountCooldown(data: { botAccount: number | null; accountId?: number; network: Network }) {
     const value = data.botAccount === null
@@ -94,7 +94,7 @@ async function openFaucet(
       return route.fulfill({ json: status() })
     }
     if (url.pathname === '/api/schedule' && request.method() === 'GET') {
-      return route.fulfill({ json: { job } })
+      return route.fulfill({ json: { jobs } })
     }
     if (url.pathname === '/api/history' && request.method() === 'GET') {
       return route.fulfill({ json: { entries } })
@@ -152,8 +152,8 @@ async function openFaucet(
         return route.fulfill({ json: accountCooldown(data) })
       case '/api/schedule': {
         calls.schedule.push(data)
-        if (data.confirmed !== true || job?.status === 'pending' || job?.status === 'running') {
-          return route.fulfill({ status: 409, json: { detail: '未确认预约或已有预约' } })
+        if (data.confirmed !== true || data.intervalHours !== 25) {
+          return route.fulfill({ status: 409, json: { detail: '未确认每 25 小时循环' } })
         }
         const { network, address, asset, botAccount, below, group } = data
         const remaining = accountCooldown(data)
@@ -162,19 +162,23 @@ async function openFaucet(
         if (!Number.isSafeInteger(dueAt) || dueAt <= Date.now() / 1000 || dueAt < until + 60) {
           return route.fulfill({ status: 409, json: { detail: '预约时间无效' } })
         }
-        job = {
-          id: 'fixture-job', network, address, asset, botAccount, accountId: data.accountId, below, group,
-          dueAt, status: 'pending', result: null,
+        const job: ScheduledJob = {
+          id: 'fixture-job-' + (jobs.length + 1), network, address, asset, botAccount, accountId: data.accountId, below, group,
+          dueAt, intervalHours: data.intervalHours, stopRequested: false, lastDueAt: null, status: 'pending', result: null,
         }
-        return route.fulfill({ json: { job } })
+        jobs.push(job)
+        return route.fulfill({ json: { job, jobs } })
       }
-      case '/api/schedule/cancel':
+      case '/api/schedule/cancel': {
         calls.cancel.push(data)
-        if (job?.status !== 'pending' || data.id !== job.id) {
+        const job = jobs.find(item => item.id === data.id)
+        if (!job || !['pending', 'running'].includes(job.status) || job.stopRequested) {
           return route.fulfill({ status: 409, json: { detail: '此预约无法取消' } })
         }
-        job = { ...job, status: 'cancelled' }
-        return route.fulfill({ json: { job } })
+        if (job.status === 'pending') job.status = 'cancelled'
+        else job.stopRequested = true
+        return route.fulfill({ json: { job, jobs } })
+      }
       case '/api/preflight':
         calls.preflight.push(data)
         return route.fulfill({ json: { message: data.botAccount === null
@@ -241,7 +245,62 @@ async function sidebarAction(page: Page, name: '账号登录' | 'API 设置') {
   await page.getByRole('button', { name, exact: true }).click()
 }
 
-test('无冷却也能从主导航指定时间，确认后只预约一次并在操作记录查看取消结果', async ({ page }) => {
+test('多账号任务同时存在，刷新后保留首次时间和账号，可单独停止其中一个', async ({ page }) => {
+  const until = Math.floor(Date.now() / 1000) + 3600
+  const calls = await openFaucet(page, 'failed', {
+    configured: true, accounts: [mockAccount(1, addresses[0], until + 120), mockAccount(2, addresses[1], until)],
+  })
+  await navigate(page, '定时任务')
+  const dialog = page.getByRole('dialog')
+  await page.getByRole('button', { name: '设置发送账号' }).click()
+  await dialog.getByRole('combobox', { name: '账号来源' }).selectOption('standalone')
+  await dialog.getByRole('combobox', { name: '独立账号', exact: true }).selectOption('2')
+  await dialog.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.getByText('每 25 小时', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '使用最早时间' }).click()
+  await page.getByRole('button', { name: '添加定时任务' }).click()
+  await expect(dialog).toContainText('首次执行')
+  await expect(dialog).toContainText('每 25 小时')
+  expect(calls.schedule).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认预约' }).click()
+  const tasks = page.getByRole('region', { name: '领取预约' })
+  const task = tasks.filter({ hasText: addresses[1] })
+  await expect(task).toContainText('待执行')
+  await page.reload()
+  await expect(task).toContainText('每 25 小时')
+  await expect(task).toContainText('下次执行')
+  await expect(task).toContainText('#2')
+  await expect(task.locator('time')).toHaveAttribute('datetime', new Date((until + 60) * 1000).toISOString())
+  expect(calls.schedule).toEqual([expect.objectContaining({
+    botAccount: null, accountId: 2, address: addresses[1], dueAt: until + 60, intervalHours: 25, confirmed: true,
+  })])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await expect(task).toContainText('#002')
+  await page.getByRole('button', { name: '设置发送账号' }).click()
+  await dialog.getByRole('combobox', { name: '账号来源' }).selectOption('standalone')
+  await dialog.getByRole('combobox', { name: '独立账号', exact: true }).selectOption('1')
+  await dialog.getByRole('button', { name: '保存设置' }).click()
+  await page.getByRole('button', { name: '使用最早时间' }).click()
+  await page.getByRole('button', { name: '添加定时任务' }).click()
+  await dialog.getByRole('button', { name: '确认预约' }).click()
+  await expect(tasks).toHaveCount(2)
+  await page.reload()
+  await expect(tasks).toHaveCount(2)
+  await task.getByRole('button', { name: '停止任务' }).click()
+  await expect(dialog).toContainText('后续所有')
+  await expect(dialog).toContainText('#2')
+  expect(calls.cancel).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认停止' }).click()
+  await expect(task).toBeHidden()
+  await expect(tasks).toHaveCount(1)
+  await expect(tasks).toContainText('#001')
+  await expect(tasks).toContainText('独立账号 #1')
+  await expect(tasks.getByRole('button', { name: '停止任务' })).toBeEnabled()
+  expect(calls.cancel).toEqual([{ id: 'fixture-job-1' }])
+  expect(calls.claim).toHaveLength(0)
+})
+
+test('无冷却时可指定首次时间，手动停止后在操作记录查看结果', async ({ page }) => {
   const calls = await openFaucet(page)
   const compact = await openSidebar(page)
   const history = navigationLink(page, '操作记录')
@@ -253,7 +312,8 @@ test('无冷却也能从主导航指定时间，确认后只预约一次并在�
   await schedule.click()
   if (compact) await expect(schedule).toBeHidden()
   else await expect(schedule).toHaveAttribute('aria-current', 'page')
-  const when = page.locator('input[type="datetime-local"]').and(page.getByLabel('指定时间'))
+  await expect(page.getByText('仅一次')).toHaveCount(0)
+  const when = page.locator('input[type="datetime-local"]').and(page.getByLabel('首次执行时间'))
   await expect(when).toBeVisible()
   // 模拟手机和桌面都按浏览器的本地时区填写，不依赖测试进程的时区。
   const target = await page.evaluate(() => {
@@ -268,26 +328,28 @@ test('无冷却也能从主导航指定时间，确认后只预约一次并在�
   })
   await when.fill(target.local)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.getByRole('button', { name: '设置定时任务', exact: true }).click()
+  await page.getByRole('button', { name: '添加定时任务', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('11:25')
+  await expect(dialog).toContainText('每 25 小时')
   expect(calls.schedule).toHaveLength(0)
   await dialog.getByRole('button', { name: '确认预约' }).click()
   const scheduled = page.getByRole('region', { name: '领取预约' })
   await expect(scheduled).toContainText('待执行')
   await expect(scheduled.locator('time')).toHaveAttribute('datetime', new Date(target.dueAt * 1000).toISOString())
   expect(calls.schedule).toEqual([expect.objectContaining({
-    address: addresses[0], network: 'nile', asset: 'both', dueAt: target.dueAt, confirmed: true,
+    address: addresses[0], network: 'nile', asset: 'both', dueAt: target.dueAt, intervalHours: 25, confirmed: true,
   })])
-  await scheduled.getByRole('button', { name: '取消预约', exact: true }).click()
+  await scheduled.getByRole('button', { name: '停止任务', exact: true }).click()
   expect(calls.cancel).toHaveLength(0)
-  await dialog.getByRole('button', { name: '确认取消' }).click()
+  await dialog.getByRole('button', { name: '确认停止' }).click()
   await expect(dialog).toBeHidden()
   await navigate(page, '操作记录')
-  await expect(page.getByRole('main')).toContainText('已取消')
+  await page.getByText('已结束的定时任务', { exact: false }).first().click()
+  await expect(page.getByRole('main')).toContainText('已停止')
   await expect(page.getByRole('main')).toContainText(addresses[0])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  expect(calls.cancel).toEqual([{ id: 'fixture-job' }])
+  expect(calls.cancel).toEqual([{ id: 'fixture-job-1' }])
   expect(calls.schedule).toHaveLength(1)
   expect(calls.claim).toHaveLength(0)
 })
@@ -300,9 +362,9 @@ test('首页快捷入口可以查记录和选最早时间，关闭确认框不�
   await page.getByRole('link', { name: '前往水龙头' }).click()
   await page.getByRole('link', { name: '设置定时任务' }).click()
   await page.getByRole('button', { name: '使用最早时间' }).click()
-  const time = await page.getByLabel('指定时间').inputValue()
+  const time = await page.getByLabel('首次执行时间').inputValue()
   expect(await page.evaluate(value => new Date(value).getTime() / 1000, time)).toBe(until + 180)
-  await page.getByRole('button', { name: '设置定时任务' }).click()
+  await page.getByRole('button', { name: '添加定时任务' }).click()
   await page.getByRole('dialog').getByRole('button', { name: '取消' }).click()
   expect(calls.schedule).toHaveLength(0)
   expect(calls.claim).toHaveLength(0)
@@ -395,7 +457,7 @@ test('同一账号的 Nile TRX 冷却时，USDT 和双币模式仍可申请', as
   expect(calls.claim).toHaveLength(0)
 })
 
-test('中文群预约保留原群组，刷新后只预约一次，确认取消前不撤销也不立即领取', async ({ page }) => {
+test('首页冷却后预约按 25 小时循环，保留原群组并支持停止', async ({ page }) => {
   const until = Math.floor(Date.now() / 1000) + 86400
   const calls = await openFaucet(page, 'failed', { cooldowns: { 1: { nile: { trx: until, usdt: until } } } })
   const dialog = page.getByRole('dialog')
@@ -414,7 +476,7 @@ test('中文群预约保留原群组，刷新后只预约一次，确认取消�
   await expect(scheduled).toContainText(addresses[0])
   await expect(scheduled).toContainText('个人账号 #1')
   await expect(scheduled).toContainText('Nile · TRX + USDT')
-  await expect(scheduled).toContainText('只执行一次')
+  await expect(scheduled).toContainText('每 25 小时')
   await expect(scheduled.locator('time')).toHaveAttribute('datetime', new Date((until + 60) * 1000).toISOString())
   await group.selectOption('zh2')
   await expect(scheduled).toContainText(groups[1].name)
@@ -424,15 +486,16 @@ test('中文群预约保留原群组，刷新后只预约一次，确认取消�
   expect(calls.schedule).toEqual([expect.objectContaining({
     network: 'nile', address: addresses[0], asset: 'both', botAccount: 1, group: 'zh1', confirmed: true,
   })])
-  const cancel = scheduled.getByRole('button', { name: '取消预约', exact: true })
+  expect(calls.schedule[0]).toMatchObject({ intervalHours: 25, dueAt: until + 60 })
+  const cancel = scheduled.getByRole('button', { name: '停止任务', exact: true })
   await cancel.click()
-  await dialog.getByRole('button', { name: '保留预约' }).click()
+  await dialog.getByRole('button', { name: '返回' }).click()
   await expect(cancel).toBeVisible()
   expect(calls.cancel).toHaveLength(0)
   await cancel.click()
-  await dialog.getByRole('button', { name: '确认取消' }).click()
+  await dialog.getByRole('button', { name: '确认停止' }).click()
   await expect(scheduled).toBeHidden()
-  expect(calls.cancel).toEqual([{ id: 'fixture-job' }])
+  expect(calls.cancel).toEqual([{ id: 'fixture-job-1' }])
   expect(calls.claim).toHaveLength(0)
 })
 
@@ -891,4 +954,29 @@ test('低矮手机视口可滚动侧栏并打开底部账号设置', async ({ pa
   await settings.click()
   await expect(page.getByRole('dialog', { name: 'API 设置' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('旧预约和循环任务分别展示，运行中可以停止后续轮次', async ({ page }) => {
+  const dueAt = Math.floor(Date.now() / 1000)
+  const common = {
+    network: 'nile', group: 'en', asset: 'both', below: null, botAccount: null,
+    accountId: 1, address: addresses[0], dueAt, stopRequested: false, lastDueAt: null, result: null,
+  } as const
+  const calls = await openFaucet(page, 'failed', { jobs: [
+    { ...common, id: 'new', status: 'running', intervalHours: 25, lastDueAt: dueAt - 90000,
+      result: { code: 3, status: 'uncertain', lines: ['上轮未确认'] } },
+    { ...common, id: 'old', status: 'pending', intervalHours: null, dueAt: dueAt + 123 },
+  ] })
+  await navigate(page, '定时任务')
+  const cards = page.getByRole('region', { name: '领取预约' })
+  const running = cards.filter({ hasText: '每 25 小时' })
+  await expect(running).toContainText('上轮未确认')
+  await expect(cards.filter({ hasText: '旧预约' })).toContainText('执行后结束')
+  await running.getByRole('button', { name: '停止任务' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '确认停止' }).click()
+  await expect(running).toContainText('本轮结束后停止')
+  await expect(running.getByRole('button', { name: '停止任务' })).toBeHidden()
+  await expect(cards.getByRole('button', { name: '取消旧预约' })).toBeEnabled()
+  expect(calls.cancel).toEqual([{ id: 'new' }])
+  expect(calls.claim).toHaveLength(0)
 })

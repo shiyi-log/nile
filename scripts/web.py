@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager, closing, contextmanager
 import logging
 import os
 import re
-import time
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -77,14 +76,11 @@ def _host_allowed(host: str) -> bool:
 
 
 def _run_due() -> None:
-    job = scheduled_claim.public_state()
-    if not job or job["status"] not in ("running", "pending") or job["dueAt"] > time.time():
-        return
     if not CLAIM_LOCK.acquire(blocking=False):
         return
     try:
         if not web_telegram.session.pending:
-            scheduled_claim.run_due(job["id"])
+            scheduled_claim.run_due()
     finally:
         CLAIM_LOCK.release()
 
@@ -216,6 +212,7 @@ async def invalid_request(request: Request, error: RequestValidationError):
         "label": "请填写不超过 32 个字符的账号备注。",
         "confirmed": "请先确认向 Telegram 群公开发送领取指令。",
         "dueAt": "请选择有效的预约时间。",
+        "intervalHours": "请刷新页面并确认每 25 小时循环执行。",
         "apiId": "请输入有效的 Telegram API ID。",
         "apiHash": "Telegram API Hash 应为 32 位十六进制字符。",
         "phone": "请输入包含国家码的国际格式手机号。",
@@ -293,6 +290,9 @@ class Claim(Selection):
 
 class Schedule(Claim):
     due_at: int | None = Field(default=None, alias="dueAt", gt=0, le=scheduled_claim.MAX_DUE_AT)
+
+    # 旧页面仅确认过单次申请，拒绝将缺少周期的请求当作循环授权。
+    interval_hours: int = Field(alias="intervalHours", ge=25, le=25)
 
     @field_validator("due_at")
     @classmethod
@@ -449,12 +449,16 @@ def _claim_operation():
 class Job(Selection):
     id: str
     dueAt: int
+    intervalHours: Literal[25] | None
+    stopRequested: bool
+    lastDueAt: int | None
     status: Literal["pending", "running", "finished", "cancelled", "expired"]
     result: ClaimResult | None
 
 
 class ScheduleResponse(BaseModel):
     job: Job | None
+    jobs: list[Job]
 
 
 class CancelJob(BaseModel):
@@ -465,7 +469,8 @@ class CancelJob(BaseModel):
 @app.get("/api/schedule")
 def schedule() -> ScheduleResponse:
     try:
-        return ScheduleResponse(job=scheduled_claim.public_state())
+        jobs = scheduled_claim.public_jobs()
+        return ScheduleResponse(job=jobs[0] if jobs else None, jobs=jobs)
     except faucet.FaucetError as exc:
         raise HTTPException(500, str(exc)) from None
 
@@ -475,18 +480,19 @@ def reserve(selection: Schedule) -> ScheduleResponse:
     if selection.bot_account is None:
         _require_standalone(selection)
     with _claim_operation():
-        return ScheduleResponse(job=scheduled_claim.reserve(
+        job = scheduled_claim.reserve(
             network=selection.network, address=selection.address, asset=selection.asset,
             below=selection.below, bot_account=selection.bot_account, group=selection.group,
             due_at=selection.due_at, account_id=selection.account_id,
-        ))
+        )
+        return ScheduleResponse(job=job, jobs=scheduled_claim.public_jobs())
 
 
 @app.post("/api/schedule/cancel")
 def cancel(data: CancelJob) -> ScheduleResponse:
-    # 登录验证码等待期间同样允许取消尚未执行的预约。
+    # 正在申请时也可登记停止，当前轮完成后不再继续。
     try:
-        return ScheduleResponse(job=scheduled_claim.cancel(data.id))
+        return ScheduleResponse(job=scheduled_claim.cancel(data.id), jobs=scheduled_claim.public_jobs())
     except faucet.FaucetError as exc:
         raise HTTPException(409, str(exc)) from None
 

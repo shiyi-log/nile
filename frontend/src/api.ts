@@ -52,7 +52,10 @@ export interface HistoryEntry {
 export interface ScheduledJob extends RequestData {
   id: string
   dueAt: number
-  status: 'pending' | 'running' | 'finished' | 'cancelled' | 'expired'
+  intervalHours: 25 | null
+  lastDueAt: number | null
+  stopRequested: boolean
+  status: 'pending' | 'running' | 'cancelled' | 'finished' | 'expired'
   result: Result | null
 }
 
@@ -151,10 +154,10 @@ export const api = {
   history: (signal: AbortSignal) => request<{ entries: HistoryEntry[] }>('history', undefined, signal),
   clearHistory: (ids: string[]) =>
     request<{ entries: HistoryEntry[] }>('history/clear', { confirmed: true, ids }),
-  schedule: () => request<{ job: ScheduledJob | null }>('schedule'),
-  reserve: (data: RequestData, dueAt?: number) =>
-    request<{ job: ScheduledJob }>('schedule', { ...data, dueAt, confirmed: true }),
-  cancelSchedule: (id: string) => request<{ job: ScheduledJob }>('schedule/cancel', { id }),
+  schedule: () => request<{ jobs: ScheduledJob[] }>('schedule'),
+  reserve: (data: RequestData, dueAt: number) =>
+    request<{ job: ScheduledJob; jobs: ScheduledJob[] }>('schedule', { ...data, dueAt, intervalHours: 25, confirmed: true }),
+  cancelSchedule: (id: string) => request<{ job: ScheduledJob; jobs: ScheduledJob[] }>('schedule/cancel', { id }),
   preview: (data: RequestData, signal: AbortSignal) =>
     request<{ commands: string[] }>('preview', data, signal),
   cooldown: (data: RequestData, signal: AbortSignal) =>

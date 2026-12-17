@@ -47,7 +47,7 @@ beforeEach(() => {
   })
   vi.spyOn(api, 'preview').mockImplementation(async data => ({ commands: [data.address] }))
   vi.spyOn(api, 'cooldown').mockResolvedValue({ trx: 0, usdt: 0 })
-  vi.spyOn(api, 'schedule').mockResolvedValue({ job: null })
+  vi.spyOn(api, 'schedule').mockResolvedValue({ jobs: [] })
   vi.spyOn(api, 'history').mockResolvedValue({ entries: [] })
   vi.spyOn(api, 'clearHistory').mockResolvedValue({ entries: [] })
   vi.spyOn(api, 'reserve').mockRejectedValue(new Error('未模拟的预约请求'))

@@ -22,7 +22,7 @@ const minimum = computed(() => props.earliest ?? props.now + 1)
 const chosen = computed(() => new Date(value.value).getTime() / 1000)
 const error = computed(() => {
   if (!value.value) return ''
-  if (!Number.isSafeInteger(chosen.value) || chosen.value > 253402300799 ||
+  if (!Number.isSafeInteger(chosen.value) || chosen.value > 253402300799 - 25 * 3600 ||
       localValue(chosen.value) !== (value.value.length === 16 ? value.value + ':00' : value.value)) return '请选择有效的本地时间。'
   if (chosen.value <= props.now) return '请选择未来的时间。'
   if (chosen.value < minimum.value) return '所选时间早于冷却结束后 1 分钟，请调整时间。'
@@ -35,7 +35,7 @@ const valid = computed(() => props.enabled && !props.busy && !!value.value && !e
   <section class="panel timing" aria-label="执行时间">
     <div class="between">
       <h2><CalendarClock/>执行时间</h2>
-      <span class="number">仅一次</span>
+      <span class="number">每 25 小时</span>
     </div>
     <div v-if="earliest && enabled" class="earliest">
       <span class="hint"><Clock3 :size="16"/>冷却结束后 1 分钟可执行</span>
@@ -45,19 +45,19 @@ const valid = computed(() => props.enabled && !props.busy && !!value.value && !e
       </div>
     </div>
     <div class="time-field">
-      <label for="task-time">指定时间</label>
+      <label for="task-time">首次执行时间</label>
       <input id="task-time" v-model="value" class="input" type="datetime-local" step="1"
         :min="localValue(minimum)" max="9999-12-31T23:59:59" :disabled="busy" aria-describedby="timezone"/>
       <span id="timezone" class="hint">浏览器本地时区 · {{ timezone }}</span>
     </div>
     <div class="note">
       <h3><ShieldCheck :size="18"/>执行规则</h3>
-      <p>确认后，到点向选定的群申请一次。双币将分别发送两条指令。请保持本机服务在线，延迟超过 4 小时将自动过期。</p>
+      <p>每 25 小时向选定的群申请，直到手动停止。双币会分别申请。服务离线超过 4 小时会跳过错过的轮次。</p>
     </div>
     <div>
       <p v-if="issue || error" role="alert" class="error">{{ issue || error }}</p>
       <button type="button" class="primary" :disabled="!valid" @click="emit('prepare', chosen)">
-        <LoaderCircle v-if="busy" class="spin" :size="18"/><CalendarClock v-else :size="18"/>设置定时任务
+        <LoaderCircle v-if="busy" class="spin" :size="18"/><CalendarClock v-else :size="18"/>添加定时任务
       </button>
     </div>
   </section>

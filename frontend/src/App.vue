@@ -25,14 +25,14 @@ const {
   selection, busy, serviceError, refresh, reset, settings, addressList, groups, groupById, update, prepare, submit,
   confirmation, cooling, remaining, commands, issue, usable, canApply, cooldownIssue, warning, check, balanceIssue,
   amounts, checking, latest, history, clearHistory, refreshHistory, historyIssue, loadingHistory, clearingHistory,
-  job, scheduled, now, dueAt, canConfirm, cancelSchedule,
+  activeJobs, endedJobs, now, dueAt, canConfirm, cancelSchedule,
 } = useFaucet()
 
 const tabs = [
   { id: 'faucet', name: '水龙头', icon: Droplets, title: '测试币水龙头', note: '为 TRON 测试网地址领取 TRX 和 USDT' },
   { id: 'addresses', name: '地址簿', icon: BookUser, title: '地址簿', note: '选择一个公开地址，返回水龙头继续操作' },
-  { id: 'schedule', name: '定时任务', icon: CalendarClock, title: '定时任务', note: '指定领取时间，确认后只执行一次' },
-  { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '查看本机的申请结果和最近一次预约' },
+  { id: 'schedule', name: '定时任务', icon: CalendarClock, title: '定时任务', note: '可添加多个任务，每 25 小时循环，直到手动停止' },
+  { id: 'history', name: '操作记录', icon: History, title: '操作记录', note: '查看申请结果与已结束的定时任务' },
   { id: 'accounts', name: 'Telegram 账号', icon: Send, title: 'Telegram 账号', note: '固定每个账号的领币地址和独立冷却时间' },
 ]
 const current = () => tabs.find(tab => '#' + tab.id === location.hash) ?? tabs[0]
@@ -150,7 +150,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         <p>{{ tab.note }}</p>
         <div v-if="tab.id === 'faucet'" class="actions shortcuts">
           <a href="#history"><History :size="16"/>查看操作记录</a>
-          <a href="#schedule"><CalendarClock :size="16"/>{{ scheduled ? '管理定时任务' : '设置定时任务' }}</a>
+          <a href="#schedule"><CalendarClock :size="16"/>{{ activeJobs.length ? '管理定时任务（' + activeJobs.length + '）' : '设置定时任务' }}</a>
         </div>
       </div>
       <div v-if="serviceError" role="alert" class="notice error between">
@@ -162,10 +162,11 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         {{ busy === 'claim' ? '申请处理中。发送后将观察约 90 秒的余额变化，请勿重复发送。' : busy === 'schedule' ? '正在更新预约…' : '正在本地检查发送账号…' }}
       </div>
       <template v-if="tab.id === 'faucet' || scheduling">
-        <ScheduledClaim v-if="job && (scheduling || scheduled || job.status === 'finished')" :job="job" :group="groupById.get(job.group)"
+        <ScheduledClaim v-for="job in (scheduling ? activeJobs : activeJobs.slice(0, 1))" :key="job.id"
+          :job="job" :group="groupById.get(job.group)" :number="addressList.indexOf(job.address) + 1"
           :busy="!!busy" @cancel="cancelSchedule"/>
-        <div v-if="scheduling && scheduled && warning" class="notice error" role="alert">{{ warning }}</div>
-        <div v-if="!scheduling || !scheduled" class="workspace">
+        <h2 v-if="scheduling" class="new-task">添加定时任务</h2>
+        <div class="workspace">
           <FaucetForm :model="selection" :groups="groups" :addresses="addressList" :accounts="settings?.accounts ?? []" :enabled="canApply" :busy="busy"
             :schedule-only="scheduling"
             :cooling="cooling" :can-reserve="!!dueAt" :standalone="!!settings?.accounts.length" :issue="issue || cooldownIssue || warning"
@@ -195,7 +196,11 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         <AddressBook :addresses="addressList" :current="selection.address" @select="selectAddress"/>
       </template>
       <template v-else-if="tab.id === 'history'">
-        <ScheduledClaim v-if="job" :job="job" :group="groupById.get(job.group)" :busy="!!busy" read-only/>
+        <details v-if="endedJobs.length" class="finished-tasks">
+          <summary>已结束的定时任务（{{ endedJobs.length }}）</summary>
+          <ScheduledClaim v-for="job in endedJobs" :key="job.id" :job="job" :group="groupById.get(job.group)"
+            :number="addressList.indexOf(job.address) + 1" :busy="!!busy" read-only/>
+        </details>
         <OperationHistory :entries="history" :group-by-id="groupById" :issue="historyIssue"
           :accounts="settings?.accounts ?? []" :loading="loadingHistory" :clearing="clearingHistory"
           @clear="clearHistory" @refresh="refreshHistory"/>
@@ -217,7 +222,9 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <dt>目标群组</dt><dd>{{ groupById.get(confirmation.data.group)?.name }}</dd>
       <dt>领取方式</dt><dd>{{ claimLabels[confirmation.data.asset] }}</dd>
       <template v-if="confirmation.dueAt">
-        <dt>预约时间</dt><dd>{{ new Date(confirmation.dueAt * 1000).toLocaleString('zh-CN', { hour12: false }) }}</dd>
+        <dt>执行频率</dt><dd><strong>每 25 小时，直到手动停止</strong></dd>
+        <dt>首次执行</dt>
+        <dd>{{ new Date(confirmation.dueAt * 1000).toLocaleString('zh-CN', { hour12: false }) }}</dd>
       </template>
       <template v-if="confirmation.data.below">
         <dt>申请条件</dt><dd>余额低于 {{ confirmation.data.below }} {{ assets[confirmation.data.asset] }}</dd>
@@ -227,7 +234,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
       <strong>{{ claimLabels[commandCoin(cmd)] }}</strong> {{ cmd }}
     </div>
     <p>{{ confirmation.message }}</p>
-    <p v-if="confirmation.dueAt">将按上方本地时间自动申请一次。请保持本机服务在线，延迟超过 4 小时自动过期。执行前可在「定时任务」中取消。</p>
+    <p v-if="confirmation.dueAt">每轮按以上账号、地址和群组申请。延迟超过 4 小时会跳过该轮。可在「定时任务」中单独停止。</p>
     <p v-else-if="confirmation.data.asset === 'both' && (remaining.trx || remaining.usdt)">
       {{ remaining.trx ? 'TRX' : 'USDT' }} 仍在冷却，脚本将按发送时的冷却状态跳过相应指令。
     </p>
@@ -257,6 +264,9 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
 </template>
 
 <style scoped>
+.new-task { margin: 24px 0 14px; font-size: 18px; }
+.finished-tasks { margin-bottom: 18px; }
+.finished-tasks summary { font-size: 14px; cursor: pointer; padding-block: 10px; color: var(--label); }
 .app-frame { min-height: 100vh; }
 .sidebar {
   position: fixed; inset: 0 auto 0 0; z-index: 30; width: 246px; height: 100vh; height: 100dvh;

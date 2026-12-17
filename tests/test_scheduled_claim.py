@@ -1,4 +1,4 @@
-"""使用临时冷却记录和模拟时钟验证单次预约，测试不连接 Telegram 或节点。"""
+"""使用临时冷却记录和模拟时钟验证循环任务与旧预约，测试不连接 Telegram 或节点。"""
 
 import json
 import time
@@ -41,6 +41,18 @@ def reserve(**changes):
     return scheduled_claim.reserve(**(FORM | changes))
 
 
+def legacy(**changes):
+    # 写出升级前格式，验证旧版已授权的预约只能执行一次。
+    job = reserve(**changes)
+    path = faucet.STATE_DIR / "scheduled-jobs.json"
+    record, = json.loads(path.read_text())
+    for key in ("intervalHours", "stopRequested", "lastDueAt"):
+        del record[key]
+    (faucet.STATE_DIR / "scheduled-claim.json").write_text(json.dumps(record))
+    path.unlink()
+    return job | {"intervalHours": None}
+
+
 def test_needs_a_current_cooldown_on_selected_asset(clock):
     assert scheduled_claim.public_state() is None
     assert scheduled_claim.run_due() is None
@@ -55,7 +67,7 @@ def test_needs_a_current_cooldown_on_selected_asset(clock):
     scheduled_claim.run_claim.assert_not_called()
 
 
-def test_selected_standalone_account_is_bound_and_restored_for_one_time_job(clock, monkeypatch):
+def test_selected_standalone_account_is_bound_and_restored_for_recurring_job(clock, monkeypatch):
     from scripts import telegram_accounts
     verify = Mock()
     monkeypatch.setattr(telegram_accounts, "require_address", verify)
@@ -95,17 +107,17 @@ def test_reservation_rejects_ambiguous_account_selection(clock, form):
     assert scheduled_claim.public_state() is None
 
 
-def test_custom_time_without_cooldown_runs_once_for_bound_account(clock):
+def test_custom_time_without_cooldown_runs_once_per_cycle(clock):
     job = scheduled_claim.reserve(**FORM, due_at=NOW + 300, group="zh1")
     assert job["dueAt"] == NOW + 300
     assert KEY not in json.dumps(job)
-    with pytest.raises(faucet.FaucetError, match="不能覆盖"):
-        scheduled_claim.reserve(**FORM, due_at=NOW + 500)
+    with pytest.raises(faucet.FaucetError, match="重复"):
+        scheduled_claim.reserve(**FORM, due_at=NOW + 300 + 90000)
     clock.return_value = NOW + 299
     assert scheduled_claim.run_due(job["id"]) == job
     scheduled_claim.run_claim.assert_not_called()
     clock.return_value += 1
-    assert scheduled_claim.run_due(job["id"])["status"] == "finished"
+    assert scheduled_claim.run_due(job["id"])["dueAt"] == NOW + 300 + 90000
     scheduled_claim.run_due(job["id"])
     scheduled_claim.run_claim.assert_called_once_with(**FORM, group="zh1", expected_account_key=KEY)
 
@@ -157,14 +169,15 @@ def test_due_date_includes_only_relevant_account_and_shared_limits(clock, asset,
     assert job == scheduled_claim.public_state() == {
         "id": job["id"], "network": "nile", "asset": asset, "address": FORM["address"], "group": "en",
         "botAccount": 7, "below": None, "dueAt": NOW + offset + 60, "result": None, "status": "pending",
+        "intervalHours": 25, "stopRequested": False, "lastDueAt": None,
     }
     assert KEY not in json.dumps(job)
-    assert (faucet.STATE_DIR / "scheduled-claim.json").stat().st_mode & 0o777 == 0o600
+    assert (faucet.STATE_DIR / "scheduled-jobs.json").stat().st_mode & 0o777 == 0o600
     scheduled_claim.run_claim.assert_not_called()
 
 
 def test_legacy_reservation_without_group_uses_original_english_group(clock):
-    job = reserve()
+    job = legacy()
     path = faucet.STATE_DIR / "scheduled-claim.json"
     record = json.loads(path.read_text())
     del record["group"]
@@ -194,7 +207,7 @@ def test_pending_reservation_requires_matching_cancel_and_never_runs_afterward(c
 
 
 def test_due_job_preserves_account_and_runs_once_even_on_reentry(clock):
-    job = reserve(asset="trx", below="0.000001", bot_account=None, group="zh2")
+    job = legacy(asset="trx", below="0.000001", bot_account=None, group="zh2")
     assert job["group"] == "zh2"
     job_id = job["id"]
     clock.return_value = job["dueAt"] - 1
@@ -212,16 +225,18 @@ def test_due_job_preserves_account_and_runs_once_even_on_reentry(clock):
         assert scheduled_claim.public_state() == {**job, "status": "running"}
         with pytest.raises(faucet.FaucetError):
             scheduled_claim.cancel(job_id)
-        # 即使出现新冷却，也不能通过再次预约覆盖仍在执行中的记录。
+        # 可以新增另一条循环，不能覆盖正在收尾的旧预约。
         faucet._cooldown("nile", "usdt", KEY).write_text(str(clock.return_value + 300))
-        with pytest.raises(faucet.FaucetError):
-            scheduled_claim.reserve(**FORM)
+        other = scheduled_claim.reserve(**FORM)
+        assert other["id"] != job_id
+        scheduled_claim.cancel(other["id"])
         assert scheduled_claim.run_due(job_id) == {**job, "status": "running"}
         return SKIPPED
 
     scheduled_claim.run_claim.side_effect = while_running
     result = scheduled_claim.run_due()
-    assert result == scheduled_claim.public_state() == {
+    assert result in scheduled_claim.public_jobs()
+    assert result == {
         **job, "status": "finished", "result": SKIPPED.model_dump(),
     }
     scheduled_claim.run_due(job_id)
@@ -231,7 +246,7 @@ def test_due_job_preserves_account_and_runs_once_even_on_reentry(clock):
 
 
 def test_expired_job_not_sent_after_restart(clock):
-    job = reserve()
+    job = legacy()
     clock.return_value = job["dueAt"] + 4 * 3600 + 1
     scheduled_claim.run_due()
     scheduled_claim.run_due(job["id"])
@@ -240,7 +255,7 @@ def test_expired_job_not_sent_after_restart(clock):
 
 
 def test_stale_running_job_after_grace_is_recovered_without_replay(clock):
-    job = reserve()
+    job = legacy()
     path = faucet.STATE_DIR / "scheduled-claim.json"
     record = json.loads(path.read_text())
     record["status"] = "running"
@@ -254,7 +269,7 @@ def test_stale_running_job_after_grace_is_recovered_without_replay(clock):
 
 
 def test_unexpected_failure_is_uncertain_private_and_never_retried(clock):
-    job = reserve()
+    job = legacy()
     clock.return_value = job["dueAt"]
     scheduled_claim.run_claim.side_effect = RuntimeError(f"private-detail {KEY}")
     result = scheduled_claim.run_due(job["id"])
@@ -310,7 +325,7 @@ def test_competing_process_does_not_replace_active_result(clock):
 
 
 def test_recover_lost_final_write_without_replaying(clock, monkeypatch):
-    job = reserve()
+    job = legacy()
     clock.return_value = job["dueAt"]
     save = faucet._save
 
@@ -333,7 +348,7 @@ def test_recover_lost_final_write_without_replaying(clock, monkeypatch):
 
 
 def test_four_hour_boundary_is_inclusive(clock):
-    job = reserve()
+    job = legacy()
     clock.return_value = job["dueAt"] + 4 * 3600
     assert scheduled_claim.run_due()["status"] == "finished"
     scheduled_claim.run_claim.assert_called_once()
@@ -341,7 +356,7 @@ def test_four_hour_boundary_is_inclusive(clock):
 
 @pytest.mark.parametrize("field", ["address", "group"])
 def test_corrupt_record_never_executes_or_leaks_identity(clock, field):
-    job = reserve()
+    job = legacy()
     clock.return_value = job["dueAt"]
     path = faucet.STATE_DIR / "scheduled-claim.json"
     record = json.loads(path.read_text())
@@ -359,3 +374,127 @@ def test_result_does_not_reveal_bound_account_key(clock):
     scheduled_claim.run_claim.return_value = ClaimResult(code=1, status="failed", lines=[KEY])
     assert KEY not in json.dumps(scheduled_claim.run_due())
     assert KEY not in json.dumps(scheduled_claim.public_state())
+
+
+def test_legacy_and_two_recurring_accounts_keep_distinct_times_and_history(clock, monkeypatch):
+    from scripts import claim_history
+
+    monkeypatch.setattr(claim_history, "timestamp_ms", lambda: int(time.time() * 1000))
+    faucet._account_key.side_effect = lambda item: str(item.account_id) * 64
+    old = legacy(bot_account=None, account_id=1, due_at=NOW + 660)
+    path = faucet.STATE_DIR / "scheduled-claim.json"
+    old_bytes = path.read_bytes()
+    when = old["dueAt"]
+    one = reserve(bot_account=None, account_id=1, due_at=when + 90000)
+    two = reserve(bot_account=None, account_id=2, address="TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q", due_at=when + 640)
+    assert path.read_bytes() == old_bytes
+    assert scheduled_claim.public_jobs() == [old, two, one]
+    clock.return_value = when
+    assert scheduled_claim.run_due()["status"] == "finished"
+    assert "intervalHours" not in json.loads(path.read_text())
+    for n in range(3):
+        for job in (two, one):
+            due = job["dueAt"] + n * 90000
+            clock.return_value = due + 25
+            result = scheduled_claim.run_due()
+            assert result["id"] == job["id"]
+            assert result["lastDueAt"] == due and result["dueAt"] == due + 90000
+            assert result["status"] == "pending" and result["result"]["status"] == "skipped"
+            assert scheduled_claim.run_claim.call_args.kwargs["account_id"] == job["accountId"]
+            assert scheduled_claim.run_claim.call_args.kwargs["address"] == job["address"]
+            scheduled_claim.run_due(job["id"])
+    assert scheduled_claim.run_claim.call_count == 7
+    entries = claim_history.read_history().entries
+    assert len(entries) == len({e.id for e in entries}) == 7
+    assert entries[-1].id == old["id"]
+
+
+def test_running_stop_with_faucet_lock_does_not_undo_another_cancellation(clock):
+    first = reserve()
+    second = reserve(network="shasta", due_at=first["dueAt"])
+    third = reserve(asset="usdt", due_at=first["dueAt"] + 300)
+    clock.return_value = first["dueAt"]
+
+    def stop_during_claim(**kwargs):
+        with faucet._locked():
+            assert scheduled_claim.cancel(first["id"])["stopRequested"]
+            assert scheduled_claim.cancel(third["id"])["status"] == "cancelled"
+            assert scheduled_claim.run_due(second["id"])["status"] == "pending"
+        return SKIPPED
+
+    scheduled_claim.run_claim.side_effect = stop_during_claim
+    result = scheduled_claim.run_due(first["id"])
+    assert result["status"] == "cancelled" and not result["stopRequested"]
+    assert result["result"] == SKIPPED.model_dump()
+    scheduled_claim.run_claim.side_effect = None
+    assert scheduled_claim.run_due()["id"] == second["id"]
+    clock.return_value += 90000
+    assert scheduled_claim.run_due()["id"] == second["id"]
+    assert scheduled_claim.run_claim.call_count == 3
+    assert [j["status"] for j in scheduled_claim.public_jobs()] == ["pending", "cancelled", "cancelled"]
+
+
+@pytest.mark.parametrize("lateness, count", [(0, 1), (14400, 1), (14401, 0)])
+def test_long_offline_skips_old_rounds_without_drift(clock, lateness, count):
+    job = reserve()
+    clock.return_value = job["dueAt"] + 90000 * 40 + lateness
+    result = scheduled_claim.run_due()
+    assert result["status"] == "pending"
+    assert result["dueAt"] == job["dueAt"] + 90000 * 41
+    if not count:
+        assert "41 轮" in result["result"]["lines"][0]
+    scheduled_claim.run_due()
+    assert scheduled_claim.run_claim.call_count == count
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_interrupted_cycle_is_never_replayed_and_respects_stop(clock, stopped):
+    job = reserve()
+    path = faucet.STATE_DIR / "scheduled-jobs.json"
+    record, = json.loads(path.read_text())
+    path.write_text(json.dumps([dict(record, status="running", stopRequested=stopped)]))
+    clock.return_value = job["dueAt"] + 2
+    state = scheduled_claim.run_due()
+    assert state["result"]["status"] == "uncertain"
+    assert state["status"] == ("cancelled" if stopped else "pending")
+    scheduled_claim.run_due()
+    scheduled_claim.run_claim.assert_not_called()
+    clock.return_value += 90000
+    scheduled_claim.run_due()
+    assert scheduled_claim.run_claim.call_count == (0 if stopped else 1)
+
+
+def test_concurrent_schedules_are_not_lost(clock):
+    from concurrent.futures import ThreadPoolExecutor
+
+    jobs = [reserve(due_at=NOW + 400 + n) for n in range(10)]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        list(pool.map(scheduled_claim.cancel, [j["id"] for j in jobs[::2]]))
+    assert {j["id"] for j in scheduled_claim.public_jobs() if j["status"] == "pending"} == {
+        j["id"] for j in jobs[1::2]
+    }
+
+
+def test_failure_does_not_end_cycle_or_retry_same_round(clock):
+    job = reserve()
+    scheduled_claim.run_claim.side_effect = [RuntimeError("private-detail"), SKIPPED]
+    clock.return_value = job["dueAt"]
+    state = scheduled_claim.run_due()
+    assert state["result"]["status"] == "uncertain" and "private-detail" not in str(state)
+    scheduled_claim.run_due()
+    scheduled_claim.run_claim.assert_called_once()
+    clock.return_value += 90000
+    assert scheduled_claim.run_due()["result"]["status"] == "skipped"
+    assert scheduled_claim.run_claim.call_count == 2
+
+
+@pytest.mark.parametrize("change", [{"intervalHours": 24}, {"intervalHours": None}, {"stopRequested": True}])
+def test_corrupt_cycle_does_not_trigger_claim(clock, change):
+    job = reserve()
+    path = faucet.STATE_DIR / "scheduled-jobs.json"
+    record, = json.loads(path.read_text())
+    path.write_text(json.dumps([record | change]))
+    clock.return_value = job["dueAt"]
+    with pytest.raises(faucet.FaucetError):
+        scheduled_claim.run_due()
+    scheduled_claim.run_claim.assert_not_called()

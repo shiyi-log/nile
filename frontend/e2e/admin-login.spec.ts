@@ -57,7 +57,7 @@ async function mockAdmin(page: Page, authenticated = false) {
       } })
     }
     if (pathname === '/api/history') return route.fulfill({ json: { entries: [] } })
-    if (pathname === '/api/schedule') return route.fulfill({ json: { job: null } })
+    if (pathname === '/api/schedule') return route.fulfill({ json: { jobs: [] } })
     return route.abort()
   })
   return { calls, expire: () => { authenticated = false } }
