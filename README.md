@@ -90,13 +90,13 @@ curl --fail https://faucet.example.com/api/auth/session
 curl --silent --output /dev/null --write-out '%{http_code}\n' https://faucet.example.com/api/state
 ```
 
-升级前先执行 `docker image tag nile-faucet:local nile-faucet:v0.2.0` 保留当前回退镜像，再停止 `web`，归档 `$HOME/.config/heyue-testnet-faucet`，并确认归档可读。升级失败、版本不符、健康检查失败或关键业务路径异常时，停止继续切换，把 `nile-faucet:v0.2.0` 恢复为 `nile-faucet:local`，再按同一入口验证。当前版本没有数据库迁移，仍需保护预约、冷却和历史文件的一致性。
+升级前先执行 `docker image tag nile-faucet:local nile-faucet:before-upgrade` 保留当前回退镜像，再停止 `web`，归档 `$HOME/.config/heyue-testnet-faucet`，并确认归档可读。升级失败、版本不符、健康检查失败或关键业务路径异常时，停止继续切换，把 `nile-faucet:before-upgrade` 恢复为 `nile-faucet:local`，再按同一入口验证。当前版本没有数据库迁移，仍需保护预约、冷却和历史文件的一致性。
 
 生产环境不要使用 `compose.local.yaml`、宿主机代理配置或本机 `.env`。没有域名、TLS 证书、目标实例或 SSH 访问条件时，只能完成本地构建和配置检查，不能把服务标记为已上线。
 
 ## 独立网页
 
-在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。按 Ctrl+C 可停止服务。
+在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。使用 Git 从旧版本更新时，请先在 `frontend/` 下执行 `pnpm install --frozen-lockfile && pnpm build`，避免沿用旧页面。正式发布包已包含对应版本的预构建网页。按 Ctrl+C 可停止服务。
 
 ```bash
 ./web.sh
