@@ -19,6 +19,7 @@ FORM = {
     "network": "nile", "address": "T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm", "asset": "both",
     "below": None, "botAccount": 7, "confirmed": True,
 }
+OTHER = "TBthewbwcZKTd99XrfwoUzpTtvmkoFqt9q"
 INCREASED = "观察到余额增加 0.000001 TRX，来源未核实。"
 SKIPPED = "余额已达到阈值，跳过申请。"
 FAILED = "TRX Telegram 明确拒绝了本次群消息，未确认领币。"
@@ -70,8 +71,7 @@ def test_standalone_needs_local_configuration(client, runner):
     payload = {**FORM, "botAccount": None, "group": "zh2"}
     assert client.post("/api/claim", json=payload).status_code == 409
     runner.assert_not_called()
-    for name in ("telegram.key", "telegram.enc"):
-        (web.faucet.STATE_DIR / name).write_text("private-detail")
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-session", address=FORM["address"])
     response = client.post("/api/claim", json=payload)
     assert response.status_code == 200
     command = runner.call_args.args[0]
@@ -112,6 +112,11 @@ def test_scheduled_claim_local_only_until_due(client, runner, monkeypatch):
     assert state.json()["job"]["result"]["status"] == "skipped"
     assert state.json()["job"]["status"] == "finished"
     assert state.json()["job"]["group"] == "zh1"
+    history = client.get("/api/history")
+    assert key not in history.text
+    entry, = history.json()["entries"]
+    assert (entry["source"], entry["id"], entry["data"]["group"]) == ("scheduled", job["id"], "zh1")
+    assert entry["result"] == state.json()["job"]["result"]
 
 
 def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
@@ -126,11 +131,89 @@ def test_schedule_cancel_keeps_cooldown(client, runner, monkeypatch):
     runner.assert_not_called()
 
 
+def test_bot_schedule_does_not_lock_unrelated_independent_account_address(client, runner, monkeypatch):
+    from scripts import telegram_accounts
+
+    key = "c" * 64
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    monkeypatch.setattr(telegram_accounts, "require_address_for_identity", Mock())
+    (web.faucet.STATE_DIR / "nile-trx.until").write_text(str(int(time.time()) + 3600))
+    request = {
+        **FORM, "group": "zh1", "dueAt": int(time.time()) + 3600 + 60,
+    }
+    response = client.post("/api/schedule", json=request)
+    assert response.status_code == 200
+    job = response.json()["job"]
+    assert job["botAccount"] == 7 and job["accountId"] is None
+
+
+def test_bot_schedule_for_same_identity_prevents_fixed_address_rebind(client, runner, monkeypatch):
+    from scripts import telegram_accounts
+
+    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号")
+    key = web.faucet._identity(501)
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    response = client.post("/api/schedule", json=FORM | {"dueAt": int(time.time()) + 3600})
+    assert response.status_code == 200
+    bind = {
+        "accountId": 1, "address": OTHER, "label": "改绑",
+        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+    }
+    assert client.post("/api/telegram/bind", json=bind).status_code == 409
+    assert telegram_accounts.list_accounts()[0]["address"] == FORM["address"]
+    runner.assert_not_called()
+
+
+def test_default_legacy_independent_reservation_prevents_account_one_rebind(client, runner, monkeypatch):
+    from scripts import telegram_accounts
+
+    telegram_accounts.save_login(
+        (12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号",
+    )
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=web.faucet._identity(501)))
+    request = FORM | {"botAccount": None, "accountId": None, "dueAt": int(time.time()) + 3600}
+    response = client.post("/api/schedule", json=request)
+    assert response.status_code == 200
+    bind = {
+        "accountId": 1, "address": OTHER, "label": "改绑",
+        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+    }
+    assert client.post("/api/telegram/bind", json=bind).status_code == 409
+    assert telegram_accounts.list_accounts()[0]["address"] == FORM["address"]
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize("same_identity,expected", [(True, 409), (False, 200)])
+def test_pending_bot_schedule_only_locks_accounts_with_same_identity(
+    client, runner, monkeypatch, same_identity, expected,
+):
+    from scripts import telegram_accounts
+
+    telegram_accounts.save_login((12345678, "ab" * 16), 501, "fixture-account", address=FORM["address"], label="测试号")
+    key = web.faucet._identity(501) if same_identity else "f" * 64
+    monkeypatch.setattr(web.faucet, "_account_key", Mock(return_value=key))
+    response = client.post("/api/schedule", json=FORM | {"dueAt": int(time.time()) + 3600})
+    assert response.status_code == 200
+    assert response.json()["job"]["botAccount"] == 7
+    bind = {
+        "accountId": 1, "address": OTHER, "label": "改绑",
+        "expectedAddress": FORM["address"], "expectedLabel": "测试号", "confirmed": True,
+    }
+    result = client.post("/api/telegram/bind", json=bind)
+    assert result.status_code == expected
+    assert telegram_accounts.list_accounts()[0]["address"] == (
+        OTHER if expected == 200 else FORM["address"]
+    )
+    runner.assert_not_called()
+
+
 @pytest.mark.parametrize("changes", [{}, {"group": "en"}, {"group": "zh1"}, {"group": "zh2"}])
 def test_cli_arguments_and_process_isolation(client, runner, changes):
     payload = {**FORM, "network": "shasta", "asset": "usdt", "below": "0.000001", **changes}
     result = client.post("/api/claim", json=payload)
-    assert result.json() == {"code": 0, "status": "skipped", "lines": [SKIPPED]}
+    report = result.json()
+    assert report.pop("historyId") == client.get("/api/history").json()["entries"][0]["id"]
+    assert report == {"code": 0, "status": "skipped", "lines": [SKIPPED]}
     runner.assert_called_once()
     assert runner.call_args.args[0] == [
         sys.executable, "-IBu", str(web.faucet.APP_DIR / "scripts/testnet_faucet.py"),
@@ -139,6 +222,7 @@ def test_cli_arguments_and_process_isolation(client, runner, changes):
     ]
     kwargs = runner.call_args.kwargs
     assert kwargs["stdin"] == subprocess.DEVNULL
+    assert kwargs["env"]["NILE_HISTORY_PARENT"] == "1"
     assert not kwargs.get("shell")
     assert kwargs["cwd"] == web.faucet.APP_DIR
 
@@ -157,7 +241,9 @@ def test_group_receipts_and_unknown_group_are_filtered(client, runner, group, la
     output = "\n".join([*lines, "TRX 指令已发送至 private-detail，等待余额变化。"])
     runner.return_value = subprocess.CompletedProcess([], 1, output)
     response = client.post("/api/claim", json=FORM | {"group": group})
-    assert response.json() == {"code": 1, "status": "failed", "lines": lines}
+    data = response.json()
+    assert data.pop("historyId")
+    assert data == {"code": 1, "status": "failed", "lines": lines}
 
 
 @pytest.mark.parametrize("exit_code,line,code,status", [
@@ -172,6 +258,9 @@ def test_group_receipts_and_unknown_group_are_filtered(client, runner, group, la
     (1, "TRX " + web.faucet.SEND_DENIALS["user_banned_in_channel"], 1, "restricted"),
     (1, "USDT " + web.faucet.SEND_DENIALS["chat_restricted"], 1, "failed"),
     (1, "USDT " + web.faucet.SEND_DENIALS["chat_send_plain_forbidden"], 1, "failed"),
+    (1, "TRX 接收地址与所选独立账号的绑定不一致。", 1, "failed"),
+    (1, "USDT 所选独立账号尚未绑定固定收款地址。", 1, "failed"),
+    (1, "TRX 请先登录所选独立 Telegram 账号。", 1, "failed"),
     (1, "USDT Telegram 限流，请等待 120 秒。", 1, "failed"),
     (3, "USDT 尚未确认余额增加，请用 --check 复查余额或查看群回复。", 3, "uncertain"),
     (-9, "异常退出", 3, "uncertain"),
@@ -189,10 +278,23 @@ def test_outcomes_do_not_expose_unexpected_cli_logs(client, runner, exit_code, l
         assert line in data["lines"]
 
 
+def test_real_account_binding_failure_line_is_preserved_by_web_report(client, runner):
+    reason = "TRX 接收地址与所选独立账号的绑定不一致。"
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 507, "fixture-account-1", address=FORM["address"])
+    web.telegram_accounts.save_login((12345678, "ab" * 16), 508, "fixture-account-2", address=FORM["address"])
+    runner.side_effect = None
+    runner.return_value = subprocess.CompletedProcess([], 1, reason)
+    response = client.post("/api/claim", json=FORM | {"accountId": 2, "botAccount": None})
+    assert response.json()["lines"] == [reason]
+    entry = client.get("/api/history").json()["entries"][0]
+    assert entry["result"]["lines"] == [reason]
+
+
 def test_mute_keeps_other_coin_result(client, runner):
     blocked = "USDT " + web.faucet.GROUP_CHECKS["group_muted"]
     runner.return_value = subprocess.CompletedProcess([], 1, f"{blocked}\nprivate-detail\n{INCREASED}")
     result = client.post("/api/claim", json=FORM).json()
+    assert result.pop("historyId")
     assert result == {"code": 1, "status": "group_muted", "lines": [blocked, INCREASED]}
     runner.assert_called_once()
 

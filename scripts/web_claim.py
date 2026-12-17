@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +48,10 @@ _REPORT_LINE = re.compile(
     r"|未找到相邻 bot 项目的运行环境或领币命令。"
     r"|无法启动 Bot 领币命令。)"
     r"|无法读取测试网余额，本次未发送。请检查节点连接。"
+    r"|请先登录所选独立 Telegram 账号。"
+    r"|(?:TRX|USDT) 请先登录所选独立 Telegram 账号。?"
+    r"|(?:TRX|USDT) 所选独立账号尚未绑定固定收款地址。"
+    r"|(?:TRX|USDT) 接收地址与所选独立账号的绑定不一致。"
     r"|另一个水龙头任务正在运行，本次未发送"
 )
 
@@ -75,7 +80,7 @@ def _report(code: int, output: str) -> ClaimResult:
 
 def run_claim(
     *, network: str, address: str, asset: str, below: str | None, bot_account: int | None,
-    group: GroupId = DEFAULT_GROUP, expected_account_key: str | None = None,
+    group: GroupId = DEFAULT_GROUP, expected_account_key: str | None = None, account_id: int | None = None,
 ) -> ClaimResult:
     command = [
         sys.executable, "-IBu", str(APP_DIR / "scripts/testnet_faucet.py"),
@@ -85,11 +90,15 @@ def run_claim(
         command.extend(["--below", below])
     if bot_account is not None:
         command.extend(["--bot-account", str(bot_account)])
+    if account_id is not None:
+        command.extend(["--account-id", str(account_id)])
     if expected_account_key is not None:
         command.extend(["--expected-account-key", expected_account_key])
     try:
         result = subprocess.run(
             command, cwd=APP_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            # 网页和预约由父进程记录最终结果，避免子进程再次记为命令行申请。
+            env={**os.environ, "NILE_HISTORY_PARENT": "1"},
             stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=360,
         )
     except subprocess.TimeoutExpired:

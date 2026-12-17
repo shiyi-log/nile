@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scripts import testnet_faucet as faucet
-from scripts import scheduled_claim, web_telegram
+from scripts import claim_history, scheduled_claim, telegram_accounts, web_telegram
 from scripts.faucet_groups import DEFAULT_GROUP, GROUPS, FaucetGroup, GroupId
 from scripts.networks import NETWORK_ENDPOINTS, USDT_CONTRACTS
 from scripts.tron_readonly import (
@@ -123,6 +123,8 @@ async def invalid_request(request: Request, error: RequestValidationError):
         "group": "请选择列表中的领取群组。",
         "below": "余额阈值仅适用于单币，必须是正数，最多六位小数。",
         "botAccount": "请填写有效的个人账号编号。",
+        "accountId": "请选择独立账号，不可同时指定 Bot 账号。",
+        "label": "请填写不超过 32 个字符的账号备注。",
         "confirmed": "请先确认向 Telegram 群公开发送领取指令。",
         "dueAt": "请选择有效的预约时间。",
         "apiId": "请输入有效的 Telegram API ID。",
@@ -134,6 +136,8 @@ async def invalid_request(request: Request, error: RequestValidationError):
         "flow": "请选择有效的登录流程。",
     }
     field = error.errors()[0]["loc"][-1]
+    if request.url.path == "/api/history/clear":
+        return _error(422, "请确认要清空的申请记录。")
     return _error(422, prompts.get(field, "操作参数有误，请检查后重试。"))
 
 
@@ -155,6 +159,14 @@ class Selection(Wallet):
     below: str | None = Field(max_length=80)
     # 独立账号需要显式提交 null，避免遗漏字段时意外换号。
     bot_account: int | None = Field(alias="botAccount", gt=0, lt=2**63)
+    account_id: int | None = Field(default=None, alias="accountId", gt=0, lt=2**53)
+
+    @field_validator("account_id")
+    @classmethod
+    def separate_accounts(cls, value: int | None, info: ValidationInfo) -> int | None:
+        if value is not None and info.data.get("bot_account") is not None:
+            raise ValueError("不能同时选择两种账号")
+        return value
 
     @field_validator("below")
     @classmethod
@@ -173,6 +185,7 @@ class Selection(Wallet):
         return [
             argparse.Namespace(
                 network=self.network, address=self.address, bot_account=self.bot_account, asset=asset, group=self.group,
+                account_id=self.account_id,
             )
             for asset in assets
         ]
@@ -201,6 +214,18 @@ class Schedule(Claim):
         return value
 
 
+class AccountCooldowns(BaseModel):
+    trx: int = Field(strict=True, ge=0)
+    usdt: int = Field(strict=True, ge=0)
+
+
+class LocalAccount(BaseModel):
+    id: int
+    label: str
+    address: str | None
+    cooldowns: dict[str, AccountCooldowns]
+
+
 class LocalState(BaseModel):
     addresses: list[str]
     cooldowns: dict[str, dict[str, int]]
@@ -208,15 +233,30 @@ class LocalState(BaseModel):
     group: str
     groups: list[FaucetGroup]
     standalone: bool
+    accounts: list[LocalAccount]
 
 
-class AccountCooldowns(BaseModel):
-    trx: int = Field(strict=True, ge=0)
-    usdt: int = Field(strict=True, ge=0)
-
-
-def _standalone() -> bool:
-    return all((faucet.STATE_DIR / name).is_file() for name in ("telegram.key", "telegram.enc"))
+def _accounts() -> list[LocalAccount]:
+    # 仅返回本地编号、备注、公开地址与两个网络的冷却时间。
+    telegram_accounts.migrate_legacy()
+    records = telegram_accounts.list_accounts()
+    cooldown_keys = telegram_accounts.account_cooldown_keys()
+    shared = {
+        chain: {coin: faucet._shared_until(chain, coin) for coin in ("trx", "usdt")}
+        for chain in NETWORK_ENDPOINTS
+    }
+    return [
+        LocalAccount(**account, cooldowns={
+            chain: {
+                coin: max(until, faucet._until(faucet._cooldown(
+                    chain, coin, cooldown_keys[account["id"]],
+                )))
+                for coin, until in shared[chain].items()
+            }
+            for chain in NETWORK_ENDPOINTS
+        })
+        for account in records
+    ]
 
 
 def _addresses() -> list[str]:
@@ -234,15 +274,16 @@ def _addresses() -> list[str]:
 def state() -> LocalState:
     try:
         addresses = _addresses()
+        accounts = _accounts()
         cooldowns = {
             chain: {coin: faucet._shared_until(chain, coin) for coin in ("trx", "usdt")}
             for chain in NETWORK_ENDPOINTS
         }
-    except (OSError, ValueError):
-        raise HTTPException(500, "无法加载本地状态，请检查公开地址清单和冷却文件。") from None
+    except (OSError, ValueError, faucet.FaucetError):
+        raise HTTPException(500, "无法加载本地状态，请检查独立账号、公开地址清单和冷却文件。") from None
     return LocalState(
         addresses=addresses, cooldowns=cooldowns, group=faucet.GROUP, groups=list(GROUPS.values()),
-        standalone=_standalone(),
+        standalone=bool(accounts), accounts=accounts,
     )
 
 
@@ -254,6 +295,9 @@ def preview(selection: Selection) -> dict[str, list[str]]:
 @app.post("/api/cooldown")
 def cooldown(selection: Selection) -> AccountCooldowns:
     try:
+        if selection.bot_account is None:
+            telegram_accounts.migrate_legacy()
+            telegram_accounts.require_address(selection.account_id, selection.address)
         # 两个币种共用一次本机身份检查，冷却规则由领取脚本统一计算。
         return AccountCooldowns.model_validate(faucet.account_cooldowns(selection.items()[0]))
     except faucet.FaucetError:
@@ -273,16 +317,21 @@ def check(wallet: Wallet) -> dict[str, str]:
     return {"trx": format_base_unit_amount(trx, 6), "usdt": format_base_unit_amount(usdt, 6)}
 
 
-def _require_standalone() -> None:
-    if not _standalone():
-        raise HTTPException(409, "尚未配置独立账号，请先登录或在终端执行 ./faucet.sh --login。")
+def _require_standalone(selection: Selection) -> None:
+    try:
+        telegram_accounts.migrate_legacy()
+        telegram_accounts.require_address(selection.account_id, selection.address)
+    except faucet.FaucetError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, ValueError):
+        raise HTTPException(409, "独立账号配置不可用，请检查本机账号和地址绑定。") from None
 
 
 @app.post("/api/preflight")
 def preflight(selection: Selection) -> dict[str, str]:
     if selection.bot_account is None:
-        _require_standalone()
-        return {"message": "独立账号已配置，尚未联网核验。"}
+        _require_standalone(selection)
+        return {"message": f"独立账号 #{selection.account_id or 1} 与固定领币地址匹配，尚未联网核验。"}
     try:
         # 不提供冷却参数时，原有 Bot 接口只做本地检查。
         faucet._bot_request(selection.items()[0])
@@ -335,12 +384,12 @@ def schedule() -> ScheduleResponse:
 @app.post("/api/schedule")
 def reserve(selection: Schedule) -> ScheduleResponse:
     if selection.bot_account is None:
-        _require_standalone()
+        _require_standalone(selection)
     with _claim_operation():
         return ScheduleResponse(job=scheduled_claim.reserve(
             network=selection.network, address=selection.address, asset=selection.asset,
             below=selection.below, bot_account=selection.bot_account, group=selection.group,
-            due_at=selection.due_at,
+            due_at=selection.due_at, account_id=selection.account_id,
         ))
 
 
@@ -353,15 +402,53 @@ def cancel(data: CancelJob) -> ScheduleResponse:
         raise HTTPException(409, str(exc)) from None
 
 
+class ClearHistory(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    confirmed: bool
+    ids: list[claim_history.EntryId] = Field(min_length=1, max_length=claim_history.LIMIT)
+
+
+class ClaimResponse(ClaimResult):
+    historyId: claim_history.EntryId | None
+
+
+@app.get("/api/history")
+def history() -> claim_history.History:
+    try:
+        return claim_history.read_history()
+    except (OSError, ValueError):
+        raise HTTPException(500, "无法读取本机申请记录，请检查历史目录。") from None
+
+
+@app.post("/api/history/clear")
+def clear_history(payload: ClearHistory) -> claim_history.History:
+    if not payload.confirmed:
+        raise HTTPException(422, "请确认要清空的申请记录。")
+    try:
+        return claim_history.clear_history(set(payload.ids))
+    except faucet.FaucetError:
+        raise HTTPException(409, "水龙头正在处理申请或预约，请稍后再清理历史记录。") from None
+    except (OSError, ValueError):
+        raise HTTPException(500, "无法清空本机申请记录，请刷新后核对。") from None
+
+
 @app.post("/api/claim")
-def claim(selection: Claim) -> ClaimResult:
+def claim(selection: Claim) -> ClaimResponse:
     if selection.bot_account is None:
-        _require_standalone()
+        _require_standalone(selection)
     with _claim_operation():
-        return run_claim(
+        started = claim_history.timestamp_ms()
+        result = run_claim(
             network=selection.network, address=selection.address, asset=selection.asset,
             below=selection.below, bot_account=selection.bot_account, group=selection.group,
+            account_id=selection.account_id,
         )
+        entry_id = claim_history.record(
+            "web", selection.model_dump(by_alias=True, exclude={"confirmed"}) | {
+                "accountId": (selection.account_id or 1) if selection.bot_account is None else None,
+            }, result, timestamp=started,
+        )
+        return ClaimResponse(**result.model_dump(), historyId=entry_id)
 
 
 if DIST.is_dir():

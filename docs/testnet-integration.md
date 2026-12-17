@@ -47,10 +47,10 @@ ADDR="$("$PY" -IB "$NILE_DIR/examples/nile_wallet.py" "$WALLET_NO")" &&
 "$FAUCET" --network nile --address "$ADDR" --asset both --check
 ```
 
-**再选发送账号。** 钱包编号决定收款地址，Telegram 个人账号决定谁在群里发消息，两者相互独立。
+**再选发送账号。** 单 Telegram 账号时，钱包编号决定收款地址，账号决定谁在群里发消息。多独立账号模式下，每个账号必须绑定固定收款地址，网页选择账号时会同步切换地址；后端在预检、预约和发送前都会验证绑定。
 
 - 复用本机 `$HOME/Documents/bot` 时，`--bot-account 1` 指 Bot 后台个人账号记录 1。需要该项目自己的虚拟环境、`request_testnet_tokens` 命令及联网配置 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。下方预检只检查本地记录，不能证明能在群里发言。
-- 使用水龙头独立账号时，在交互终端单独执行 `"$FAUCET" --login` 完成登录。后续省略 `--bot-account`。不带账号参数的预览不检查登录。登录和冷却记录在 `~/.config/heyue-testnet-faucet/`，与钱包口令分开管理。
+- 可从网页的「Telegram 账号」页面添加多个独立账号，分别绑定公开地址。命令行新增账号用 `"$FAUCET" --login --address "$ADDR"`，登录后绑定该地址；以 `--login --account-id ID` 重新登录指定账号时必须使用原 Telegram 身份。使用 `--account-id ID` 做预检或申请，省略时默认为 #1。重新登录、改绑地址都不重置该身份的冷却。独立会话与冷却保存在 `~/.config/heyue-testnet-faucet/`。
 
 ```bash
 # 示例用个人账号记录 1，为钱包 002 预检单币申请，不发送。
@@ -133,7 +133,7 @@ POST 请求使用上面的请求头，`Origin` 与实际访问的协议、主机
 | `/api/preview` | 上述两项加 `asset`、`below`、`botAccount`，可选 `group` | `commands` 字符串数组，不发送 |
 | `/api/preflight` | 与预览相同 | `message`，本地登录配置检查 |
 | `/api/cooldown` | 与预览相同 | `trx`、`usdt` 各自的冷却截止时间，Unix 秒，`0` 表示当前没有本地等待 |
-| `/api/claim` | 与预览相同，另加 `"confirmed":true` | **尝试公开发送**，返回 `code`、`status`、`lines` |
+| `/api/claim` | 与预览相同，另加 `"confirmed":true` | **尝试公开发送**，返回 `code`、`status`、`lines` 和 `historyId` |
 
 预览请求体示意，使用时替换地址占位符。`botAccount` 是正整数记录号，独立账号用 `null`。`below` 是十进制字符串，无阈值或双币用 `null`。这两个字段都不能省略。
 
@@ -144,6 +144,8 @@ POST 请求使用上面的请求头，`Origin` 与实际访问的协议、主机
 - `/api/claim` 返回 HTTP 200 也要看业务结果。`code=0` 对应 `increased` 或 `skipped`，`1` 对应 `failed`、`restricted`、`username_required` 或 `group_muted`，`3` 对应 `uncertain`。`lines` 保留分币种提示，仍需逐项核对。服务端领取子进程超时为 360 秒，客户端应留出额外时间。
 - 失败响应含 `detail`。`403` 检查同源请求，`409` 检查账号、登录或任务占用，`422` 检查字段，`502` 表示余额读取失败。`GET /api/state` 中的冷却只有共享限制，指定账号请用 `/api/cooldown`。
 - `GET /api/state` 的 `groups` 返回群组列表，每项含 `id`、`name`、`url`。提交时仅传 `group` 编号（`en`、`zh1` 或 `zh2`），不接受自定义链接。缺省时使用英文群。原有的 `state.group` 保留英文群用户名，供旧版页面使用。
+- `GET /api/history` 返回本机最近 50 条申请的 `entries`，包括 `id`、毫秒时间戳 `timestamp`、来源 `source`、公开参数 `data`、结果 `result` 和交易列表 `transactions`。来源为网页 `web`、命令行 `cli`、定时任务 `scheduled` 或已核实的历史补录 `backfill`。补录的交易明细按币种提供 `asset`、`txid`、十进制金额字符串 `amount` 和区块时间 `timestamp`（毫秒）。切勿将空交易列表视为未发送。申请返回 `historyId: null` 表示本机记录未能保存，不要因此重发。
+- `POST /api/history/clear` 需要 `confirmed: true` 和当前展示的 `ids` 数组（1 至 50 个编号）。它会删除这些共享记录并返回更新后的 `entries`，不会清空预约或冷却。
 - `GET /api/schedule` 可核对现有预约。`POST /api/schedule` 使用含 `confirmed: true` 的申请表单，可追加 `dueAt` 指定未来的 Unix 时间戳（整数秒）。省略时按当前冷却截止时间加 60 秒预约，要求所选币种仍有冷却。指定时可以无冷却，如有冷却则须比最晚截止时间至少晚 60 秒。确认后将按预约向选定的群组公开申请一次。旧预约没有群组字段时沿用英文群。不要把超时或跳过自动转成预约。
 
 ## 离线核对钱包

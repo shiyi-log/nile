@@ -8,11 +8,18 @@ export interface FaucetGroup {
   name: string
   url: string
 }
+export interface TelegramAccount {
+  id: number
+  label: string
+  address: string | null
+  cooldowns: Record<Network, Record<Coin, number>>
+}
 export interface State {
   addresses: string[]
   cooldowns: Record<Network, Record<Coin, number>>
   groups: FaucetGroup[]
   standalone: boolean
+  accounts: TelegramAccount[]
 }
 export interface RequestData {
   network: Network
@@ -21,11 +28,26 @@ export interface RequestData {
   asset: Asset
   below: string | null
   botAccount: number | null
+  accountId?: number | null
 }
 export interface Result {
   status: 'skipped' | 'increased' | 'failed' | 'uncertain' | 'restricted' | 'username_required' | 'group_muted'
   code: 0 | 1 | 3
   lines: string[]
+}
+export interface HistoryTransaction {
+  asset: Coin
+  txid: string
+  amount: string
+  timestamp: number
+}
+export interface HistoryEntry {
+  id: string
+  source: 'web' | 'cli' | 'scheduled' | 'backfill'
+  timestamp: number
+  data: RequestData
+  result: Result
+  transactions: HistoryTransaction[]
 }
 export interface ScheduledJob extends RequestData {
   id: string
@@ -51,8 +73,9 @@ export const statuses = {
   uncertain: '结果待确认',
 }
 
-export function sender(id: number | null) {
-  return id == null ? '独立账号' : '个人账号 #' + id
+export function sender(id: number | null, accountId?: number | null, label?: string) {
+  if (id != null) return '个人账号 #' + id
+  return (label || '独立账号') + ' #' + (accountId ?? 1)
 }
 
 export function message(error: unknown) {
@@ -94,17 +117,24 @@ export const telegram = {
   status: () => request<TelegramStatus>('telegram/status'),
   save: (apiId: string, apiHash: string) =>
     request<TelegramStatus>('telegram/settings', { apiId, apiHash }),
-  start: (phone: string, replace: boolean) =>
-    request<{ flow: string; step: 'code' }>('telegram/start', { phone, replace }),
+  bind: (accountId: number, address: string, label: string, expectedAddress: string | null, expectedLabel: string) =>
+    request<Pick<TelegramAccount, 'id' | 'address' | 'label'>>('telegram/bind',
+      { accountId, address, label, expectedAddress, expectedLabel, confirmed: true }),
+  start: (phone: string, replace: boolean, address: string, label: string, accountId?: number) =>
+    request<{ flow: string; step: 'code' }>('telegram/start', replace
+      ? { phone, replace, accountId } : { phone, replace, address, label }),
   verify: (flow: string, code: string) =>
-    request<{ step: 'password' | 'done' }>('telegram/verify', { flow, code }),
+    request<{ step: 'password' } | { step: 'done'; accountId: number }>('telegram/verify', { flow, code }),
   password: (flow: string, password: string) =>
-    request<{ step: 'done' }>('telegram/password', { flow, password }),
+    request<{ step: 'done'; accountId: number }>('telegram/password', { flow, password }),
   cancel: (flow: string) => request<{ ok: true }>('telegram/cancel', { flow }),
 }
 
 export const api = {
   state: () => request<State>('state'),
+  history: (signal: AbortSignal) => request<{ entries: HistoryEntry[] }>('history', undefined, signal),
+  clearHistory: (ids: string[]) =>
+    request<{ entries: HistoryEntry[] }>('history/clear', { confirmed: true, ids }),
   schedule: () => request<{ job: ScheduledJob | null }>('schedule'),
   reserve: (data: RequestData, dueAt?: number) =>
     request<{ job: ScheduledJob }>('schedule', { ...data, dueAt, confirmed: true }),
@@ -116,5 +146,6 @@ export const api = {
   check: (data: Pick<RequestData, 'address' | 'network'>, signal: AbortSignal) =>
     request<Balances>('check', data, signal),
   preflight: (data: RequestData) => request<{ message: string }>('preflight', data),
-  claim: (data: RequestData) => request<Result>('claim', { ...data, confirmed: true }),
+  claim: (data: RequestData) =>
+    request<Result & { historyId: string | null }>('claim', { ...data, confirmed: true }),
 }

@@ -12,10 +12,11 @@ from time import monotonic
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import errors
 
 from scripts import telegram_account_login as login
+from scripts import telegram_accounts
 from scripts import testnet_faucet as faucet
 from scripts.telegram_secrets import TelegramSecretBox
 
@@ -39,6 +40,17 @@ class Settings(PrivateInput):
 class Start(PrivateInput):
     phone: str = Field(max_length=48, repr=False)
     replace: bool
+    account_id: int | None = Field(default=None, alias="accountId", gt=0, lt=2**63)
+    address: str | None = None
+    label: str = Field(default="", max_length=telegram_accounts.MAX_LABEL)
+
+    @field_validator("address")
+    @classmethod
+    def valid_address(cls, value: str | None) -> str | None:
+        if value is not None:
+            from scripts.tron_readonly import tron_address_to_hex
+            tron_address_to_hex(value)
+        return value
 
 
 class Flow(PrivateInput):
@@ -59,13 +71,40 @@ class Status(BaseModel):
     apiIdHint: str | None
 
 
+class BindAccount(PrivateInput):
+    account_id: int = Field(alias="accountId", gt=0, lt=2**63)
+    address: str
+    label: str | None = Field(default=None, max_length=telegram_accounts.MAX_LABEL)
+    expected_address: str | None = Field(default=None, alias="expectedAddress")
+    expected_label: str = Field(default="", alias="expectedLabel", max_length=telegram_accounts.MAX_LABEL)
+    confirmed: bool
+
+    @field_validator("address")
+    @classmethod
+    def valid_address(cls, value: str) -> str:
+        from scripts.tron_readonly import tron_address_to_hex
+        tron_address_to_hex(value)
+        return value
+
+    @field_validator("confirmed")
+    @classmethod
+    def explicit_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("请确认固定地址绑定")
+        return value
+
+
 @dataclass(repr=False)
 class Pending:
     token: str
     phone: str
     code_hash: str
     session_string: str
-    profile_version: tuple[int, int] | None
+    profile_version: tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None]
+    account_id: int | None = None
+    new_address: str | None = None
+    new_label: str = ""
+    modern: bool = False
     step: Literal["code", "password"] = "code"
     failures: int = 0
 
@@ -119,38 +158,49 @@ def _box() -> TelegramSecretBox:
     settings = root / API_FILE
     if any(path.is_symlink() for path in (root, key, profile, settings)):
         raise ValueError("配置文件路径无效")
-    if not key.is_file() and (profile.exists() or settings.exists()):
+    account_store = root / telegram_accounts.ACCOUNTS_FILE
+    if any(path.is_symlink() for path in (account_store,)):
+        raise ValueError("配置文件路径无效")
+    if not key.is_file() and (profile.exists() or settings.exists() or account_store.exists()):
         raise ValueError("原密钥缺失")
     return TelegramSecretBox(key, profile)
 
 
 def _credentials() -> tuple[int, str] | None:
     path = faucet.STATE_DIR / API_FILE
-    if not path.is_file():
-        path = faucet.STATE_DIR / PROFILE_FILE
-        if not path.is_file():
-            return None
-    # 兼容命令行旧配置，独立 API 设置优先，仅用于下一次登录。
-    payload = json.loads(_box().decrypt(path.read_text(encoding="ascii")))
-    if not isinstance(payload, list) or len(payload) < 2 or type(payload[0]) is not int:
-        raise ValueError("应用配置格式无效")
-    settings = Settings(apiId=str(payload[0]), apiHash=payload[1])
-    return int(settings.api_id), settings.api_hash
-
-
-def _profile_version() -> tuple[int, int] | None:
+    if path.is_file():
+        # 显式保存的应用设置优先，仅用于下一次登录。
+        payload = json.loads(_box().decrypt(path.read_text(encoding="ascii")))
+        if not isinstance(payload, list) or len(payload) < 2 or type(payload[0]) is not int:
+            raise ValueError("应用配置格式无效")
+        settings = Settings(apiId=str(payload[0]), apiHash=payload[1])
+        return int(settings.api_id), settings.api_hash
     try:
-        info = (faucet.STATE_DIR / PROFILE_FILE).stat()
+        account = telegram_accounts.profile(1)
+    except faucet.FaucetError:
+        return None
+    return account[:2]
+
+
+def _version(path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
     except FileNotFoundError:
         return None
     return info.st_ino, info.st_mtime_ns
+
+
+def _profile_version():
+    root = faucet.STATE_DIR
+    legacy, accounts = root / PROFILE_FILE, root / telegram_accounts.ACCOUNTS_FILE
+    return _version(legacy), _version(accounts), _version(root / API_FILE)
 
 
 @router.get("/status")
 def status() -> Status:
     try:
         pair = _credentials()
-        logged_in = _profile_version() is not None and (faucet.STATE_DIR / "telegram.key").is_file()
+        logged_in = bool(telegram_accounts.list_accounts()) and (faucet.STATE_DIR / "telegram.key").is_file()
     except (ValueError, OSError):
         raise HTTPException(500, "无法读取本机 Telegram 配置，请检查文件和密钥。") from None
     hint = None
@@ -212,8 +262,24 @@ async def start(data: Start) -> dict[str, str]:
     with _operation():
         _require_idle()
         version = _profile_version()
-        if version and not data.replace:
-            raise HTTPException(409, "已有独立账号，请先确认是否替换。")
+        try:
+            accounts = telegram_accounts.list_accounts()
+        except faucet.FaucetError as error:
+            raise HTTPException(409, str(error)) from None
+        target_id = None
+        if data.replace:
+            target_id = data.account_id or 1
+            if not any(item["id"] == target_id for item in accounts):
+                raise HTTPException(409, "找不到要重新登录的 Telegram 账号。")
+            if data.address is not None:
+                current = next(item for item in accounts if item["id"] == target_id)
+                if current["address"] is not None and data.address != current["address"]:
+                    raise HTTPException(409, "重新登录不会修改账号绑定地址，请使用绑定操作。")
+        else:
+            if data.account_id is not None:
+                raise HTTPException(422, "添加新账号时不能指定已有账号编号。")
+            if data.address is None:
+                raise HTTPException(422, "添加 Telegram 账号前，请先选择固定收款地址。")
         credentials = _credentials()
         if not credentials:
             raise HTTPException(409, "请先保存 Telegram 应用设置。")
@@ -224,12 +290,16 @@ async def start(data: Start) -> dict[str, str]:
         if not code_hash or not temporary:
             raise HTTPException(502, "未能获取 Telegram 验证码，请稍后重试。")
         token = secrets.token_urlsafe(32)
-        session.pending = Pending(token, phone, code_hash, temporary, version)
+        session.pending = Pending(
+            token, phone, code_hash, temporary, version,
+            account_id=target_id, new_address=data.address, new_label=data.label,
+            modern=(data.address is not None or data.account_id is not None or bool(data.label)),
+        )
         session.timer = asyncio.get_running_loop().call_later(FLOW_SECONDS, session.clear)
         return {"flow": token, "step": "code"}
 
 
-async def _complete(data: Verify | Password) -> dict[str, str]:
+async def _complete(data: Verify | Password) -> dict[str, str | int]:
     with _operation():
         pending = session.current(data)
         by_code = isinstance(data, Verify)
@@ -240,6 +310,12 @@ async def _complete(data: Verify | Password) -> dict[str, str]:
         if pending.profile_version != _profile_version() or not credentials:
             session.clear()
             raise HTTPException(409, "本机账号已变更，请重新确认登录。")
+        if pending.account_id is not None:
+            try:
+                telegram_accounts.profile(pending.account_id)
+            except faucet.FaucetError:
+                session.clear()
+                raise HTTPException(409, "本机账号已变更，请重新确认登录。") from None
         if by_code:
             result = await _telegram(login.sign_in_code(
                 pending.session_string, pending.phone, data.code, pending.code_hash, *credentials,
@@ -258,18 +334,25 @@ async def _complete(data: Verify | Password) -> dict[str, str]:
         user = result.get("user")
         if not user or getattr(user, "bot", True) or not getattr(user, "id", None) or not result.get("session_string"):
             raise HTTPException(502, "无法确认个人账号，原登录保持不变。")
-        value = json.dumps([*credentials, user.id, result["session_string"]])
-        faucet._save(faucet.STATE_DIR / PROFILE_FILE, _box().encrypt(value))
+        try:
+            identifier = telegram_accounts.save_login(
+                credentials, user.id, result["session_string"], address=pending.new_address,
+                label=pending.new_label, account_id=pending.account_id,
+            )
+        except faucet.FaucetError as error:
+            raise HTTPException(409, str(error)) from None
+        if pending.modern:
+            return {"step": "done", "accountId": identifier}
         return {"step": "done"}
 
 
 @router.post("/verify")
-async def verify(data: Verify) -> dict[str, str]:
+async def verify(data: Verify) -> dict[str, str | int]:
     return await _complete(data)
 
 
 @router.post("/password")
-async def password(data: Password) -> dict[str, str]:
+async def password(data: Password) -> dict[str, str | int]:
     return await _complete(data)
 
 
@@ -279,3 +362,33 @@ async def cancel(data: Flow) -> dict[str, bool]:
         session.current(data)
         session.clear()
         return {"ok": True}
+
+
+@router.post("/bind")
+def bind(data: BindAccount) -> dict:
+    from scripts import scheduled_claim
+
+    with _operation():
+        _require_idle()
+        try:
+            job = scheduled_claim._read()
+        except faucet.FaucetError:
+            raise HTTPException(409, "无法核对预约状态，暂不能改绑账号。") from None
+        # 旧预约没有 accountId 字段，默认始终归属旧默认账号 #1。
+        if job and job.status in ("pending", "running"):
+            linked = ((job.accountId or 1) == data.account_id if job.botAccount is None else (
+                faucet._identity(telegram_accounts.profile(data.account_id)[2]) == job.accountKey
+            ))
+            if linked:
+                raise HTTPException(409, "该账号有待执行或执行中的预约，完成或取消预约后再改绑。")
+        try:
+            current = next((item for item in telegram_accounts.list_accounts() if item["id"] == data.account_id), None)
+            if current is None:
+                raise HTTPException(409, "找不到要绑定的 Telegram 账号。")
+            if current["address"] != data.expected_address or current["label"] != data.expected_label:
+                raise HTTPException(409, "账号信息已被其他页面修改，请重新核对后确认。")
+            return telegram_accounts.bind(data.account_id, data.address, data.label)
+        except faucet.FaucetError as error:
+            raise HTTPException(409, str(error)) from None
+        except OSError:
+            raise HTTPException(409, "账号正在修改，请刷新后重试。") from None
