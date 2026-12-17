@@ -241,7 +241,7 @@ def _accounts() -> list[LocalAccount]:
     return [
         LocalAccount(**account, cooldowns={
             chain: faucet.account_cooldowns(argparse.Namespace(
-                network=chain, bot_account=None, account_id=account["id"],
+                network=chain, bot_account=None, account_id=account["id"], address=account["address"],
             ))
             for chain in NETWORK_ENDPOINTS
         })

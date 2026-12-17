@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import re
 import secrets
+import stat
 import time
 from typing import Annotated, Literal, Self
 
@@ -20,6 +21,7 @@ from scripts.tron_readonly import tron_address_to_hex
 from scripts.web_claim import ClaimResult, _REPORT_LINE
 
 LIMIT = 50
+MAX_ENTRY_BYTES = 1024 * 1024
 EntryId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 Source = Literal["web", "cli", "scheduled", "backfill"]
 logger = logging.getLogger(__name__)
@@ -137,13 +139,18 @@ def _paths(folder: Path) -> list[Path]:
 def read_history() -> History:
     entries = []
     for path in _paths(_directory())[:LIMIT]:
-        if path.is_symlink():
-            raise ValueError("申请记录文件无效")
         try:
-            entry = Entry.model_validate_json(path.read_bytes())
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         except FileNotFoundError:
             # 另一标签页可能刚刚清空了该条记录。
             continue
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError("申请记录文件无效")
+            raw = handle.read(MAX_ENTRY_BYTES + 1)
+        if len(raw) > MAX_ENTRY_BYTES:
+            raise ValueError("申请记录文件过大")
+        entry = Entry.model_validate_json(raw)
         if path.name != _filename(entry):
             raise ValueError("申请记录编号无效")
         entries.append(entry)

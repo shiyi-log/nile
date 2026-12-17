@@ -213,10 +213,9 @@ def run_due(job_id: str | None = None) -> dict | None:
                 # 能获取执行锁却残留 running，说明先前执行者已退出，不能再发。
                 uncertain = _unknown()
                 recovered = (job, uncertain, _finish(job, uncertain, write_history=False))
-            if time.time() > job.dueAt + GRACE_SECONDS:
-                if recovered is None:
-                    job.status = "expired"
-                    return _store(job)
+            elif time.time() > job.dueAt + GRACE_SECONDS:
+                job.status = "expired"
+                return _store(job)
             elif recovered is None:
                 job.status = "running"
                 _store(job)

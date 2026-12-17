@@ -312,13 +312,10 @@ async def _complete(data: Verify | Password) -> dict[str, str | int]:
             raise HTTPException(409, "本机账号已变更，请重新确认登录。")
         if pending.account_id is not None:
             try:
-                current = telegram_accounts.profile(pending.account_id)
+                telegram_accounts.profile(pending.account_id)
             except faucet.FaucetError:
                 session.clear()
                 raise HTTPException(409, "本机账号已变更，请重新确认登录。") from None
-            if current[2] <= 0:
-                session.clear()
-                raise HTTPException(409, "本机账号已变更，请重新确认登录。")
         if by_code:
             result = await _telegram(login.sign_in_code(
                 pending.session_string, pending.phone, data.code, pending.code_hash, *credentials,

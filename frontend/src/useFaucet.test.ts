@@ -249,3 +249,17 @@ it('清空共享记录失败时不删除已有记录，显示失败提示并可�
   await page.refreshHistory()
   expect(page.historyIssue.value).toBe('')
 })
+
+it('清空经过序列化的当前标签页记录时按值匹配', async () => {
+  vi.mocked(api.history).mockResolvedValue({ entries: [] })
+  sessionStorage.setItem('nile.operations.v1', JSON.stringify([{
+    timestamp: Date.now(),
+    data: { network: 'nile', address: addresses[0], asset: 'trx', botAccount: 1, accountId: null, below: null, group: 'en' },
+    result: { code: 0, status: 'skipped', lines: ['余额已达到阈值，跳过申请。'] },
+  }]))
+  const page = await open()
+  const serializedSnapshot = JSON.parse(JSON.stringify(page.history.value))
+  await page.clearHistory(serializedSnapshot)
+  expect(page.history.value).toEqual([])
+  expect(api.clearHistory).not.toHaveBeenCalled()
+})

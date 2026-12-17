@@ -152,6 +152,19 @@ def test_corrupt_history_is_not_an_empty_response(client):
     assert response.status_code == 500 and "private-detail" not in response.text
 
 
+def test_history_read_refuses_symlinked_record(client, tmp_path):
+    identifier = history.record("cli", DATA, RESULT, timestamp=TIME)
+    path, = (faucet.STATE_DIR / "claim-history").glob("*.json")
+    target = tmp_path / "outside.json"
+    target.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(target)
+    response = client.get("/api/history")
+    assert response.status_code == 500
+    assert "private-detail" not in response.text
+    assert target.is_file() and identifier
+
+
 def test_history_write_failure_does_not_replay_or_replace_claim_result(client, monkeypatch):
     invoke = Mock(return_value=RESULT)
     monkeypatch.setattr(web, "run_claim", invoke)

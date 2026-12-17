@@ -239,6 +239,20 @@ def test_expired_job_not_sent_after_restart(clock):
     scheduled_claim.run_claim.assert_not_called()
 
 
+def test_stale_running_job_after_grace_is_recovered_without_replay(clock):
+    job = reserve()
+    path = faucet.STATE_DIR / "scheduled-claim.json"
+    record = json.loads(path.read_text())
+    record["status"] = "running"
+    path.write_text(json.dumps(record))
+    clock.return_value = job["dueAt"] + scheduled_claim.GRACE_SECONDS + 1
+    result = scheduled_claim.run_due(job["id"])
+    assert result["status"] == "finished" and result["result"]["status"] == "uncertain"
+    assert scheduled_claim.run_claim.call_count == 0
+    assert scheduled_claim.run_due(job["id"]) == result
+    assert scheduled_claim.run_claim.call_count == 0
+
+
 def test_unexpected_failure_is_uncertain_private_and_never_retried(clock):
     job = reserve()
     clock.return_value = job["dueAt"]

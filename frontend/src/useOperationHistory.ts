@@ -35,6 +35,15 @@ export function useOperationHistory() {
     try { sessionStorage.setItem(historyStorageName, JSON.stringify(entries)) } catch { /* 保留内存中的记录。 */ }
   }
 
+  function sameSessionEntry(left: Entry, right: Entry) {
+    return left.source === 'session' && left.timestamp === right.timestamp &&
+      left.data.network === right.data.network && left.data.address === right.data.address &&
+      left.data.asset === right.data.asset && left.data.botAccount === right.data.botAccount &&
+      left.data.below === right.data.below && left.data.group === right.data.group &&
+      left.result.code === right.result.code && left.result.status === right.result.status &&
+      JSON.stringify(left.result.lines) === JSON.stringify(right.result.lines)
+  }
+
   function stopReading() {
     controller?.abort()
     loadingHistory.value = false
@@ -87,9 +96,12 @@ export function useOperationHistory() {
         shared.value = response.entries
         historyIssue.value = ''
       }
-      saveSession(session.value.filter(item => !snapshot.includes(item)))
       const current = latest.value
-      if (current && (current.id ? ids.includes(current.id) : snapshot.includes(current))) latest.value = undefined
+      const clearsLatest = !!current && (current.id
+        ? ids.includes(current.id)
+        : snapshot.some(entry => sameSessionEntry(entry, current)))
+      saveSession(session.value.filter(item => !snapshot.some(entry => sameSessionEntry(entry, item))))
+      if (clearsLatest) latest.value = undefined
     } catch (error) {
       historyIssue.value = '清空结果未确认。' + message(error)
     } finally {
