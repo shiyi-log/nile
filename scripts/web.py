@@ -6,6 +6,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager, closing, contextmanager
 import logging
+import os
 import re
 import time
 from typing import Literal
@@ -28,6 +29,41 @@ from scripts.web_claim import ClaimResult, run_claim
 ADDRESS_FILE = faucet.APP_DIR.parent / "pem/nile/addresses.txt"
 DIST = faucet.APP_DIR / "frontend/dist"
 CLAIM_LOCK = web_telegram.ACTION_LOCK
+
+
+def _csv_setting(name: str, default: str = "") -> frozenset[str]:
+    """读取逗号分隔的部署配置，并忽略空白项。"""
+    value = os.environ.get(name, default)
+    return frozenset(item.strip() for item in value.split(",") if item.strip())
+
+
+def _allowed_hosts() -> frozenset[str]:
+    # 默认仍只允许本机访问，生产环境通过环境变量追加反向代理域名。
+    return _csv_setting("NILE_ALLOWED_HOSTS", "localhost,127.0.0.1")
+
+
+def _public_origins() -> frozenset[str]:
+    return _csv_setting("NILE_PUBLIC_ORIGINS")
+
+
+def _request_origin(request: Request, host: str) -> str:
+    scheme = request.url.scheme
+    # 只有显式启用可信反向代理时才采信转发协议，避免伪造 Origin 校验结果。
+    if os.environ.get("NILE_TRUST_PROXY") == "1":
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+        if forwarded in {"http", "https"}:
+            scheme = forwarded
+    return f"{scheme}://{host}"
+
+
+def _host_allowed(host: str) -> bool:
+    allowed = _allowed_hosts()
+    if host in allowed:
+        return True
+    hostname, separator, port = host.rpartition(":")
+    return bool(
+        separator and port.isdigit() and len(port) <= 5 and 0 < int(port) <= 65535 and hostname in allowed
+    )
 
 
 def _run_due() -> None:
@@ -79,11 +115,17 @@ def _error(status: int, detail: str) -> JSONResponse:
 async def local_only(request: Request, call_next):
     headers = request.headers
     host = headers.get("host", "")
-    if len(headers.getlist("host")) != 1 or not re.fullmatch(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", host):
-        return _error(403, "请在本机访问水龙头。")
+    if len(headers.getlist("host")) != 1 or not _host_allowed(host):
+        return _error(403, "当前访问地址未被允许。")
     if request.method == "POST":
-        origin = f"{request.url.scheme}://{host}"
-        if headers.getlist("origin") != [origin] or headers.getlist("x-nile-client") != ["web"]:
+        origin = _request_origin(request, host)
+        configured_origins = _public_origins()
+        request_origins = headers.getlist("origin")
+        if request_origins != [origin] and not (
+            len(request_origins) == 1 and request_origins[0] in configured_origins
+        ):
+            return _error(403, "请从当前水龙头页面发起操作。")
+        if headers.getlist("x-nile-client") != ["web"]:
             return _error(403, "请从当前水龙头页面发起操作。")
         if headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
             return _error(415, "请使用 JSON 提交参数。")
@@ -98,6 +140,12 @@ async def local_only(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     return response
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    """提供不读取账号和预约状态的存活检查。"""
+    return {"status": "ok"}
 
 
 @app.exception_handler(StarletteHTTPException)

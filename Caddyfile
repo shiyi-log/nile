@@ -1,0 +1,16 @@
+{$NILE_DOMAIN} {
+    encode gzip
+
+    # Caddy 在 TLS 终止后统一保护网页、接口和 Telegram 登录接口。
+    basic_auth {
+        admin {$NILE_ADMIN_PASSWORD_HASH}
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    }
+
+    reverse_proxy web:2250
+}

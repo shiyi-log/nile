@@ -57,6 +57,38 @@ def test_only_loopback_hosts(client):
     assert client.post("/api/preview", json=FORM, headers=headers).status_code == 200
 
 
+def test_healthz_does_not_read_application_state(client):
+    response = client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_configured_public_origin_is_allowed_behind_trusted_proxy(client, monkeypatch):
+    monkeypatch.setenv("NILE_ALLOWED_HOSTS", "faucet.example.com")
+    monkeypatch.setenv("NILE_PUBLIC_ORIGINS", "https://faucet.example.com")
+    monkeypatch.setenv("NILE_TRUST_PROXY", "1")
+    headers = {
+        "Host": "faucet.example.com",
+        "Origin": "https://faucet.example.com",
+        "X-Forwarded-Proto": "https",
+        "X-Nile-Client": "web",
+    }
+    assert client.post("/api/preview", json=FORM, headers=headers).status_code == 200
+
+
+def test_configured_public_origin_rejects_other_origin(client, monkeypatch):
+    monkeypatch.setenv("NILE_ALLOWED_HOSTS", "faucet.example.com")
+    monkeypatch.setenv("NILE_PUBLIC_ORIGINS", "https://faucet.example.com")
+    monkeypatch.setenv("NILE_TRUST_PROXY", "1")
+    headers = {
+        "Host": "faucet.example.com",
+        "Origin": "https://evil.example.com",
+        "X-Forwarded-Proto": "https",
+        "X-Nile-Client": "web",
+    }
+    assert_error(client.post("/api/preview", json=FORM, headers=headers), 403)
+
+
 def test_accept_only_bounded_json(client):
     assert_error(client.post("/api/check", headers=HEADERS, data=TARGET), 415)
     assert_error(client.post("/api/check", headers=HEADERS, json={"address": "a" * 3000}), 413)

@@ -47,6 +47,50 @@ docker compose ps
 - 本机专用的代理、网络等设置可写到未跟踪的 `compose.local.yaml`，将其追加到 `COMPOSE_FILE` 中，用冒号分隔。更改配置后运行 `docker compose up -d --wait web`。
 - macOS 与容器间的文件锁可能彼此独立。Docker 运行期间请将登录、领取及预约操作统一放在容器内，避免和宿主机脚本同时写入。命令行可用 `docker compose exec web ./faucet.sh` 并附上网络、地址、币种等参数。例如离线预览可执行 `docker compose exec web ./faucet.sh --network nile --asset both --address T9yED5xMV5ARV98BexN97aLZ1UUq7eKSxm`。
 
+## AWS 云服务器部署
+
+`compose.production.yaml` 适用于单管理员使用的公网入口。它把网页容器放在 Docker 内部网络，只通过 Caddy 提供 HTTPS 和 Basic Auth。生产环境仍只运行一个 `web` 实例，因为预约任务、Telegram 登录流程和本地文件锁都属于单进程状态。
+
+上线前准备以下条件。
+
+- 准备一台已安装 Docker Compose v2 的 AWS EC2，并将域名的 A 或 AAAA 记录指向它。
+- 安全组只开放 80、443 和受限的 SSH 来源。应用端口 2250 不应开放。
+- 使用全新的 `$HOME/.config/heyue-testnet-faucet`，不要把个人电脑上的 Telegram 会话、预约或历史目录复制到线上。
+- 在可信设备上生成 Caddy bcrypt 密码哈希。只把哈希写入服务器配置，不要把明文密码提交到仓库。
+
+在服务器项目目录创建未跟踪的 `.env.production`，内容可参考下面的字段。`NILE_PUBLIC_ORIGINS` 必须包含完整的 HTTPS Origin，不能填路径或末尾斜杠。
+
+```dotenv
+NILE_UID=1000
+NILE_GID=1000
+NILE_DOMAIN=faucet.example.com
+NILE_ALLOWED_HOSTS=faucet.example.com
+NILE_PUBLIC_ORIGINS=https://faucet.example.com
+# Compose 环境文件中每个美元符号写成 $$，传给 Caddy 时会还原成单个美元符号。
+NILE_ADMIN_PASSWORD_HASH='$$2a$$14$$替换为 caddy hash-password 的完整输出'
+```
+
+可在可信设备执行 `docker run --rm -it caddy:2.10-alpine caddy hash-password` 生成哈希，再将完整结果中的 `$` 替换为 `$$` 后写入环境文件。确认域名解析和安全组生效后，在服务器执行以下命令。
+
+```bash
+(umask 077 && mkdir -p "$HOME/.config/heyue-testnet-faucet")
+docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml config --quiet
+docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml up -d --build --wait
+docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml ps
+```
+
+Caddy 会自动申请和续期域名证书，并把 HTTP 重定向到 HTTPS。浏览器访问 `https://faucet.example.com/` 后使用用户名 `admin` 和生成哈希时对应的密码登录。`/api/telegram/*`、领取、预约和历史清理都受同一个管理员认证保护。线上只支持单管理员，暂不提供多个角色的权限隔离。
+
+上线前先用无副作用的健康检查和余额查询验证入口。健康检查只验证进程存活，不读取 Telegram 配置。
+
+```bash
+curl --fail --user admin https://faucet.example.com/healthz
+```
+
+升级前先执行 `docker image tag nile-faucet:local nile-faucet:v0.2.0` 保留当前回退镜像，再停止 `web`，归档 `$HOME/.config/heyue-testnet-faucet`，并确认归档可读。升级失败、版本不符、健康检查失败或关键业务路径异常时，停止继续切换，把 `nile-faucet:v0.2.0` 恢复为 `nile-faucet:local`，再按同一入口验证。当前版本没有数据库迁移，仍需保护预约、冷却和历史文件的一致性。
+
+生产环境不要使用 `compose.local.yaml`、宿主机代理配置或本机 `.env`。没有域名、TLS 证书、目标实例或 SSH 访问条件时，只能完成本地构建和配置检查，不能把服务标记为已上线。
+
 ## 独立网页
 
 在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。按 Ctrl+C 可停止服务。
