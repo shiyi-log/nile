@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter(prefix="/api/auth")
+ADMIN_USERNAME = "nile_admin"
 COOKIE = "__Host-nile_admin"
 SESSION_SECONDS = 8 * 3600
 MAX_SESSIONS = 32
@@ -88,7 +89,7 @@ class AdminAuth:
                 row = None
         if not row or row[0] != request.headers["host"]:
             return Session(required=True, authenticated=False)
-        return Session(required=True, authenticated=True, username="admin", expiresAt=row[1])
+        return Session(required=True, authenticated=True, username=ADMIN_USERNAME, expiresAt=row[1])
 
     def _reserve_attempt(self, client: str) -> None:
         with self._lock:
@@ -112,7 +113,7 @@ class AdminAuth:
         # bcrypt 的输入上限按字节计算，不截断长密码，不区分账号和密码错误。
         valid = 0 < len(password) <= 72
         matches = bcrypt.checkpw(password if valid else b"", self._password_hash)
-        if not valid or not matches or not secrets.compare_digest(data.username.encode(), b"admin"):
+        if not valid or not matches or not secrets.compare_digest(data.username.encode(), ADMIN_USERNAME.encode()):
             raise HTTPException(401, "用户名或密码错误，请重试。")
         token = secrets.token_urlsafe(32)
         expires = int(time.time()) + SESSION_SECONDS
@@ -123,7 +124,7 @@ class AdminAuth:
                 del self._sessions[next(iter(self._sessions))]
             self._sessions[sha256(token.encode()).digest()] = (request.headers["host"], expires)
         response.set_cookie(COOKIE, token, path="/", max_age=SESSION_SECONDS, secure=True, httponly=True, samesite="strict")
-        return Session(required=True, authenticated=True, username="admin", expiresAt=expires)
+        return Session(required=True, authenticated=True, username=ADMIN_USERNAME, expiresAt=expires)
 
     def logout(self, request: Request, response: Response) -> Session:
         with self._lock:
