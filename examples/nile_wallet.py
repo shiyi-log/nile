@@ -27,16 +27,13 @@ def public_address(number: int) -> str:
     return address
 
 
-def verify_wallet(number: int, address: str, pass_file: Path) -> None:
+def load_encrypted_key(number: int, pass_file: Path):
+    """只在当前进程内解密指定编号的钱包，调用方还需核对公钥地址。"""
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-    # 部分 Python 链接的 OpenSSL 不提供 Keccak，不能用 SHA3-256 替代。
-    try:
-        digest = hashlib.new("keccak-256")
-    except ValueError:
-        raise SystemExit("当前 Python 不支持 Keccak-256，请换用支持该算法的环境。") from None
-
+    if not 1 <= number <= 100:
+        raise ValueError
     pem = WALLETS / ("wallet.pem" if number == 1 else f"wallets/{number:03d}.pem")
     encrypted = pem.read_bytes()
     if not encrypted.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
@@ -47,6 +44,19 @@ def verify_wallet(number: int, address: str, pass_file: Path) -> None:
     key = load_pem_private_key(encrypted, password=password)
     if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256K1):
         raise ValueError
+    return key
+
+
+def verify_wallet(number: int, address: str, pass_file: Path) -> None:
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    # 部分 Python 链接的 OpenSSL 不提供 Keccak，不能用 SHA3-256 替代。
+    try:
+        digest = hashlib.new("keccak-256")
+    except ValueError:
+        raise SystemExit("当前 Python 不支持 Keccak-256，请换用支持该算法的环境。") from None
+
+    key = load_encrypted_key(number, pass_file)
 
     # 去掉未压缩公钥的 04 前缀，仅对 X、Y 坐标计算哈希。
     public = key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
