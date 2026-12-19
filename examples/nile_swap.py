@@ -136,12 +136,19 @@ def _signer(number: int, owner: str, pass_file: Path) -> PrivateKey:
     return signer
 
 
+def _receipt_rows(record: dict, field: str) -> list[dict]:
+    rows = record.get(field)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise Unconfirmed("节点返回的交易明细不完整，无法核实到账。")
+    return rows
+
+
 def _has_event(info: dict, token: str, signature: str, addresses: list[str], amount: int) -> bool:
     # 回执中的索引地址是补零的 20 字节地址，不含 TRON 的 41 前缀。
     topics = [keccak256(signature.encode()).hex(), *(tron_address_to_hex(a)[2:].zfill(64) for a in addresses)]
     return any(
         log.get("address") == token and log.get("topics") == topics and log.get("data") == f"{amount:064x}"
-        for log in info.get("log", [])
+        for log in _receipt_rows(info, "log")
     )
 
 
@@ -154,9 +161,9 @@ def verify_swap(info: dict, owner: str, amount_in: int, amount_out_min: int) -> 
     """按同一笔交易核对代币转出、路由解包和原生 TRX 到账，避免误计其他转账。"""
     received = [
         value.get("callValue")
-        for tx in info.get("internal_transactions", [])
+        for tx in _receipt_rows(info, "internal_transactions")
         if not tx.get("rejected") and tx.get("caller_address") == ROUTER and tx.get("transferTo_address") == owner
-        for value in tx.get("callValueInfo", [])
+        for value in _receipt_rows(tx, "callValueInfo")
         if not value.get("tokenId") and value.get("callValue")
     ]
     if len(received) != 1 or type(received[0]) is not int or received[0] < amount_out_min:

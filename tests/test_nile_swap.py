@@ -267,7 +267,7 @@ def test_pending_receipt_only_retries_reads(offline, monkeypatch, capsys):
     assert "本次净变化 7.8 TRX" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("scenario", ["timeout", "lost", "wrong_id", "wrong_contract", "bad_event", "failed"])
+@pytest.mark.parametrize("scenario", ["timeout", "lost", "wrong_id", "wrong_contract", "bad_event", "null_log", "failed"])
 def test_failed_or_uncertain_approval_never_rebroadcasts(offline, scenario, monkeypatch, capsys):
     node, args = offline
     original = node.request
@@ -283,6 +283,8 @@ def test_failed_or_uncertain_approval_never_rebroadcasts(offline, scenario, monk
                 response["contract_address"] = swap.ROUTER
             if scenario == "bad_event":
                 response["log"][0]["data"] = "0" * 64
+            if scenario == "null_log":
+                response["log"] = None
             if scenario == "failed":
                 response["result"] = "FAILED"
         return response
@@ -296,7 +298,9 @@ def test_failed_or_uncertain_approval_never_rebroadcasts(offline, scenario, monk
     assert node.sent[0]["txID"] in out and "private-error-marker" not in err
 
 
-@pytest.mark.parametrize("scenario", ["recipient", "rejected", "wrong_asset", "wrong_pool", "wrong_withdrawal", "amount"])
+@pytest.mark.parametrize("scenario", [
+    "recipient", "rejected", "wrong_asset", "wrong_pool", "wrong_withdrawal", "amount", "null_internal", "null_value",
+])
 def test_mismatched_swap_events_are_not_success(offline, scenario, monkeypatch):
     node, args = offline
     node.allowance = 11_250_000
@@ -317,6 +321,10 @@ def test_mismatched_swap_events_are_not_success(offline, scenario, monkeypatch):
             info["log"][2]["topics"][1] = "0" * 64
         if scenario == "amount":
             payout["callValueInfo"][0]["callValue"] += 1
+        if scenario == "null_internal":
+            info["internal_transactions"] = None
+        if scenario == "null_value":
+            payout["callValueInfo"] = None
         return info
 
     monkeypatch.setattr(node, "receipt", receipt)
