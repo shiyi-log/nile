@@ -7,6 +7,7 @@ import secrets
 import time
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from tronpy.abi import tron_abi
@@ -234,6 +235,24 @@ def test_rejects_mismatched_address_before_signing(offline, monkeypatch, capsys)
     assert not node.sent
 
 
+def test_empty_and_negative_zero_slippage_are_argument_errors(offline):
+    _, args = offline
+    for value in ("", "-0"):
+        with pytest.raises(SystemExit) as error:
+            swap._parse([*args, "--slippage-bps", value])
+        assert error.value.code == 2
+
+
+def test_unsupported_encryption_algorithm_is_clear_and_kept_local(monkeypatch, tmp_path):
+    pass_file = tmp_path / "wallet.pass"
+    pass_file.write_text("temporary")
+    monkeypatch.setattr(swap.nile_wallet, "load_encrypted_key",
+                        lambda *_: (_ for _ in ()).throw(UnsupportedAlgorithm("private-marker")))
+    with pytest.raises(swap.SwapError, match="不支持") as error:
+        swap._signer(2, "T" + "1" * 33, pass_file)
+    assert "private-marker" not in str(error.value)
+
+
 def test_manual_minimum_checked_before_approval(offline):
     node, args = offline
     assert swap.main([*args, "--min-trx", "8.000001"]) == 1
@@ -296,6 +315,21 @@ def test_failed_or_uncertain_approval_never_rebroadcasts(offline, scenario, monk
     assert len(node.sent) == 1 and not node.swapped
     out, err = capsys.readouterr()
     assert node.sent[0]["txID"] in out and "private-error-marker" not in err
+
+
+def test_changed_allowance_after_approval_stops_before_swap(offline, monkeypatch, capsys):
+    node, args = offline
+    original = node.receipt
+
+    def receipt(txid):
+        info = original(txid)
+        node.allowance += 1
+        return info
+
+    monkeypatch.setattr(node, "receipt", receipt)
+    assert swap.main(args) == 1
+    assert len(node.sent) == 1 and node.allowance == 11_250_001 and not node.swapped
+    assert "额度发生变化" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("scenario", [

@@ -129,7 +129,9 @@ def _signer(number: int, owner: str, pass_file: Path) -> PrivateKey:
             raise SwapError("请指定本机口令文件。")
         key = nile_wallet.load_encrypted_key(number, pass_file)
         signer = PrivateKey(key.private_numbers().private_value.to_bytes(32, "big"))
-    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+    except UnsupportedAlgorithm:
+        raise SwapError("当前环境不支持该加密钱包的密钥算法。") from None
+    except (OSError, ValueError, TypeError):
         raise SwapError("无法解密本机钱包，请核对钱包编号和口令文件。") from None
     if signer.public_key.to_base58check_address() != owner:
         raise SwapError("签名公钥与 Nile 地址簿不匹配。")
@@ -263,7 +265,7 @@ def _run(client: Tron, args: argparse.Namespace) -> None:
         fees = approval.get("fee", 0)
         print(f"已授权 {format_amount(args.amount)} USDT。若兑换中止，请检查剩余授权。", flush=True)
         if token.functions.allowance(owner, ROUTER) != args.amount:
-            raise SwapError("链上授权额度与申请金额不一致，已停止兑换。")
+            raise SwapError("授权确认后额度发生变化或不匹配，已停止兑换，请先核对剩余授权。")
 
     # 等待授权期间价格可能变化，重新报价只能提高本次执行的最低到账量。
     latest = quote_amount(router, args.amount)
