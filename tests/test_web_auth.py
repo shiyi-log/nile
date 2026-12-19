@@ -13,7 +13,7 @@ from scripts import web, web_auth
 
 ORIGIN = "https://faucet.example.com"
 HEADERS = {"Origin": ORIGIN, "X-Nile-Client": "web"}
-LOGIN = {"username": "admin", "password": "fake-password-for-tests"}
+LOGIN = {"username": "nile_admin", "password": "fake-password-for-tests"}
 ANONYMOUS = {"required": True, "authenticated": False, "username": None, "expiresAt": None}
 PASSWORD_HASH = bcrypt.hashpw(LOGIN["password"].encode(), bcrypt.gensalt(4)).replace(b"$2b$", b"$2y$").decode()
 
@@ -128,7 +128,7 @@ def test_login_rotate_expire_logout_and_replay(client, monkeypatch):
     login = client.post("/api/auth/login", json=LOGIN)
     assert login.status_code == 200
     info = login.json()
-    assert info["authenticated"] and info["required"] and info["username"] == "admin"
+    assert info["authenticated"] and info["required"] and info["username"] == LOGIN["username"]
     assert 0 < info["expiresAt"] - time.time() <= web_auth.SESSION_SECONDS
     assert LOGIN["password"] not in login.text and PASSWORD_HASH not in login.text
     cookie = login.headers["set-cookie"].lower()
@@ -153,6 +153,13 @@ def test_login_rotate_expire_logout_and_replay(client, monkeypatch):
     third = client.cookies[web_auth.COOKIE]
     monkeypatch.setattr(web_auth.time, "time", lambda: expires)
     assert client.get("/api/auth/session", headers={"Cookie": f"{web_auth.COOKIE}={third}"}).json() == ANONYMOUS
+
+
+def test_previous_admin_username_rejected_with_correct_password(client):
+    response = client.post("/api/auth/login", json=LOGIN | {"username": "admin"})
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert client.get("/api/auth/session").json() == ANONYMOUS
 
 
 def test_wrong_credentials_and_rate_limit(client, monkeypatch):

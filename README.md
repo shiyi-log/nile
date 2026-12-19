@@ -79,7 +79,7 @@ docker compose --env-file .env.production -f compose.yaml -f compose.production.
 docker compose --env-file .env.production -f compose.yaml -f compose.production.yaml ps
 ```
 
-Caddy 会自动申请和续期域名证书，并把 HTTP 重定向到 HTTPS。访问 `https://faucet.example.com/login`，使用用户名 `admin` 和生成哈希时对应的密码登录。会话保存在服务端内存，有效期 8 小时，重启网页服务后需重新登录。侧栏「退出登录」会吊销本次登录会话。管理员退出不会删除 Telegram 登录、修改预约或清除申请历史。来自同一来源的连续失败尝试每分钟最多 5 次。
+Caddy 会自动申请和续期域名证书，并把 HTTP 重定向到 HTTPS。访问 `https://faucet.example.com/login`，使用用户名 `nile_admin` 和生成哈希时对应的密码登录。旧版用户升级后请改用新用户名，原密码保持不变。会话保存在服务端内存，有效期 8 小时，重启网页服务后需重新登录。侧栏「退出登录」会吊销本次登录会话。管理员退出不会删除 Telegram 登录、修改预约或清除申请历史。来自同一来源的连续失败尝试每分钟最多 5 次。
 
 从旧版 Basic Auth 升级时，先把原 bcrypt 哈希交给新版 `web`，验证未登录请求业务接口返回 401、管理员可以登录，再移除 Caddy 对本站的 `basic_auth`。回退到旧应用前先恢复 Caddy 认证，避免出现无保护时段。仅本机使用的默认配置继续免登录。
 

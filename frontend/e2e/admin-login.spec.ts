@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-const credentials = { username: 'admin', password: 'fixture-only-password' }
+const credentials = { username: 'nile_admin', password: 'fixture-only-password' }
 
 async function mockAdmin(page: Page, authenticated = false) {
   const calls = { login: [] as unknown[], logout: [] as unknown[], business: [] as string[] }
