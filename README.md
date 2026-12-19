@@ -9,7 +9,7 @@
 在 macOS 或 Linux 上安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)。仓库通过 `.python-version` 选用 Python 3.14。命令行无需 Node.js。
 
 ```bash
-git clone https://github.com/shiyi-log/nile.git
+git clone https://github.com/shiyi-work/nile.git
 cd nile
 uv sync --locked
 # 用合成地址离线预览，未登录也能运行。请勿向示例地址转账。
@@ -22,8 +22,19 @@ uv sync --locked
 | [查询余额](#命令行) | 公开地址和 `--check` | 将地址发给所选测试网节点 |
 | [申请测试币](#申请测试币) | 已登录的 Telegram 个人账号、目标群发言权限和 `--claim` | 公开发送账号和收款地址 |
 | [定时领取](#定时任务) | 在网页选择首次执行时间并确认 | 每 25 小时尝试在选定群组申请，直到手动停止 |
+| [Nile 测试 USDT 换 TRX](#nile-测试-usdt-换-trx) | 报价只需金额，执行需本机加密钱包 | 默认只读报价，显式执行会签名并广播交易 |
 
-其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。独立使用无需额外的 Bot 项目或本地钱包文件。
+其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。独立使用水龙头无需额外的 Bot 项目或本地钱包文件。
+
+## Nile 测试 USDT 换 TRX
+
+在项目根目录运行以下命令，查询 2,000 测试 USDT 通过 SunSwap V2 可换得多少 TRX。命令只访问 Nile 节点，不读取本地钱包，也不发送交易。
+
+```bash
+uv run --locked --group swap python -IB examples/nile_swap.py --amount 2000
+```
+
+加上 `--wallet 002` 可按编号查看余额和授权额度。实际兑换时，原生 TRX 返回付款钱包。签名仅由本机独立脚本完成，水龙头网页和 Docker 容器不接触签名材料。详见[钱包准备、执行参数与回执核对](docs/testnet-integration.md#在-nile-兑换测试-usdt)。
 
 ## 本机 Docker 部署
 
