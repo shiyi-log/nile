@@ -8,6 +8,7 @@
 | 检查余额、申请测试币 | [查余额和申请](#查余额和申请) | 查询会把地址发给节点，申请还会在群里公开账号和地址 |
 | 把结果交给程序处理 | [程序接入](#程序接入) | 可调用命令行，也可在本机使用 JSON 接口 |
 | 核对密钥和地址是否匹配 | [离线核对钱包](#离线核对钱包) | 仅在本机内存中核对，不发起交易 |
+| 用测试 USDT 换 TRX | [在 Nile 兑换测试 USDT](#在-nile-兑换测试-usdt) | 默认联网查报价，执行时由本机脚本签名并广播 |
 | 测试充值、转账、合约 | [使用测试币](#使用测试币) | 由业务项目单独签名、广播和核对交易 |
 
 ## 按编号预览
@@ -170,6 +171,34 @@ NILE_DIR="$HOME/Documents/nile"
 1. 钱包是 **PEM 封装的加密 PKCS#8**。按字节读取对应 `.pass`，只去除末尾换行。在本机进程内调用 [`load_pem_private_key`](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/serialization/#cryptography.hazmat.primitives.serialization.load_pem_private_key)，检查密钥类型为椭圆曲线且曲线为 `secp256k1`。
 2. 按 [TRON 地址规则](https://developers.tron.network/docs/account)，取未压缩公钥去掉 `04` 后的 64 字节坐标，计算 Keccak-256，取最后 20 字节并前置 `41`，与公开地址经 Base58Check 校验解码后的 21 字节比较。不能用 SHA3-256 代替 Keccak-256。
 3. 仅匹配后，才由调用方已授权的本机签名流程使用密钥对象。示例只验证匹配，退出时不会把解密状态交给下一个进程。不要把私钥、口令、会话放到命令行参数、日志、聊天、代码库或前端。无需生成明文私钥文件。
+
+## 在 Nile 兑换测试 USDT
+
+[兑换脚本](../examples/nile_swap.py)只支持 Nile 测试网的 [SunSwap V2](https://docs.sun.io/protocols/sunswap-v2/reference/functions/)。路由通过 USDT → WTRX 交易对兑换，再将 WTRX 解包为原生 TRX，收款地址固定为付款钱包。无需 Telegram 账号，也无需启动网页或容器。
+
+在项目根目录查询报价。`--amount` 必填，按 USDT 输入正数，最多 6 位小数。第一条命令无需钱包。第二条从[地址簿](#钱包位置和编号)读取 002 的公开地址发给 Nile 节点，查询余额和授权额度。两条命令都不会解密钱包或发送交易。
+
+```bash
+uv run --locked --group swap python -IB examples/nile_swap.py --amount 2000
+uv run --locked --group swap python -IB examples/nile_swap.py --amount 2000 --wallet 002
+```
+
+**执行兑换会广播链上交易。** 先核对付款地址，备好测试 USDT 和支付资源费用的测试 TRX。把下列变量分别设为本次兑换的 USDT 数量、钱包编号（001–100）和对应口令文件的绝对路径。不要把口令文本、私钥或助记词传给命令。
+
+```bash
+uv run --locked --group swap python -IB examples/nile_swap.py \
+  --amount "${SWAP_USDT:?请设置本次兑换数量}" \
+  --wallet "${SWAP_WALLET:?请指定付款钱包编号}" \
+  --pass-file "${SWAP_PASS_FILE:?请指定口令文件绝对路径}" \
+  --execute
+```
+
+- **授权额度**为零时只授权本次输入金额。额度足够时直接复用，非零但不足时停止。授权与兑换是两笔独立交易，授权成功后若兑换中止，额度可能保留。
+- **滑点容忍度**由 `--slippage-bps` 指定，范围为 0–500 个基点，默认 50（0.5%）。可加 `--min-trx` 指定扣除资源费前至少要收到的 TRX。执行时脚本会重新报价，取本次执行的初始报价和最新报价各自扣除滑点后的金额、手动下限三者中的最大值。之前单独预览的报价不会锁定。
+- **实际所得**看兑换回执中转回本钱包的原生 TRX。钱包净增加额还要扣除授权和兑换的实际资源费用。每笔合约调用的 `fee_limit` 为 50 TRX，带宽费用另计。
+- **结果不明时请勿重复执行**。遇到超时，先用交易 ID 在 [Nile Tronscan](https://nile.tronscan.org/) 核对回执、余额及剩余授权。脚本不会自动重播。
+
+退出码 `0` 表示只读查询完成或已核实兑换，`1` 表示预检或执行失败，`2` 表示命令参数错误，`3` 表示广播结果、固化回执或到账事件尚未核实。退出码非零时，已经成功的授权仍可能有效。脚本会在每次广播前打印本地计算的交易 ID。
 
 ## 使用测试币
 

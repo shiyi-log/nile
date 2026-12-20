@@ -79,7 +79,7 @@ def test_configured_public_origin_is_allowed_behind_trusted_proxy(client, monkey
         "X-Nile-Client": "web",
     }
     assert client.post("/api/preview", json=FORM, headers=headers).status_code == 401
-    login = client.post("/api/auth/login", json={"username": "admin", "password": "fake-password"}, headers=headers)
+    login = client.post("/api/auth/login", json={"username": "nile_admin", "password": "fake-password"}, headers=headers)
     assert login.status_code == 200
     headers["Cookie"] = f"{web_auth.COOKIE}={login.cookies[web_auth.COOKIE]}"
     assert client.post("/api/preview", json=FORM, headers=headers).status_code == 200
