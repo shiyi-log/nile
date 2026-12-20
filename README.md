@@ -24,7 +24,7 @@ uv sync --locked
 | [定时领取](#定时任务) | 在网页选择首次执行时间并确认 | 每 25 小时尝试在选定群组申请，直到手动停止 |
 | [Nile 测试 USDT 换 TRX](#nile-测试-usdt-换-trx) | 报价只需金额，执行需本机加密钱包 | 默认只读报价，显式执行会签名并广播交易 |
 
-其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。独立使用水龙头无需额外的 Bot 项目或本地钱包文件。
+其他项目可参考[命令行、HTTP 接口和链上验收说明](docs/testnet-integration.md)。完整的自动化测试命令见[测试与验证](docs/testing.md)。独立使用水龙头无需额外的 Bot 项目或本地钱包文件。
 
 ## Nile 测试 USDT 换 TRX
 
