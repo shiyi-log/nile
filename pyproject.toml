@@ -1,6 +1,6 @@
 [project]
 name = "nile-faucet"
-version = "0.3.0"
+version = "0.4.0"
 description = "TRON Nile 和 Shasta 测试币申请与余额查询"
 license = "MIT"
 requires-python = ">=3.12"

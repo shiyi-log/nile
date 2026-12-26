@@ -107,7 +107,9 @@ curl --silent --output /dev/null --write-out '%{http_code}\n' https://faucet.exa
 
 ## 独立网页
 
-在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv、Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。使用 Git 从旧版本更新时，请先在 `frontend/` 下执行 `pnpm install --frozen-lockfile && pnpm build`，避免沿用旧页面。GitHub Release 附件 `nile-v0.3.0.tar.gz` 已含预构建网页。使用 GitHub 自动生成的源码包时需要自行构建。按 Ctrl+C 可停止服务。
+在项目根目录运行以下命令，然后打开 [Nile Faucet](http://127.0.0.1:2250/)。首次运行需要 uv。使用 [GitHub Release](https://github.com/shiyi-log/nile/releases/tag/v0.4.0) 附件 `nile-v0.4.0.tar.gz` 时，包内已含预构建网页。
+
+从 Git 或 GitHub 自动生成的源码包安装时，还需要 Node.js 22.12 以上和 pnpm 10。启动脚本会在缺少构建产物时安装前端依赖并构建页面，随后以单进程启动本地服务。使用 Git 从旧版本更新时，请先在 `frontend/` 下执行 `pnpm install --frozen-lockfile && pnpm build`，避免沿用旧页面。按 Ctrl+C 可停止服务。
 
 ```bash
 ./web.sh
