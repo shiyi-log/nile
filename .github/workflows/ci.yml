@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  # 默认分支尚未收录新工作流时，允许在临时引用上核验原始候选 SHA。
+  push:
+    branches: ['ci/verify-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nile-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Nile CI
+    if: github.repository == 'shiyi-work/nile' && github.repository_id == '1503369818'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 确认检出本次候选提交
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.1'
+          enable-cache: false
+
+      - name: 前端单元测试、类型检查和生产构建
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+
+      - name: 后端和仓库同步脚本测试
+        run: |
+          # 网页认证测试需要构建产物，pytest 会从 tests/ 收集同步脚本测试。
+          test -s frontend/dist/index.html
+          uv sync --locked
+          uv run --locked pytest -q -rs
+
+      - name: 桌面和移动端浏览器测试
+        working-directory: frontend
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e --forbid-only

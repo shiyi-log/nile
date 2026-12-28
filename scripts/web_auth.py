@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import deque
 from hashlib import sha256
 from ipaddress import ip_address
-import math
 import os
 import re
 import secrets
@@ -22,6 +21,7 @@ COOKIE = "__Host-nile_admin"
 SESSION_SECONDS = 8 * 3600
 MAX_SESSIONS = 32
 WINDOW_SECONDS = 60
+NS_PER_SECOND = 1_000_000_000
 PER_CLIENT = 5
 GLOBAL_LIMIT = 60
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
@@ -75,7 +75,7 @@ class AdminAuth:
         self.required = required
         self._password_hash = password_hash.encode("ascii")
         self._sessions: dict[bytes, tuple[str, int]] = {}
-        self._attempts: deque[tuple[float, str]] = deque()
+        self._attempts: deque[tuple[int, str]] = deque()
         self._lock = Lock()
 
     def session(self, request: Request) -> Session:
@@ -93,13 +93,16 @@ class AdminAuth:
 
     def _reserve_attempt(self, client: str) -> None:
         with self._lock:
-            now = time.monotonic()
-            while self._attempts and self._attempts[0][0] <= now - WINDOW_SECONDS:
+            now = time.monotonic_ns()
+            window = WINDOW_SECONDS * NS_PER_SECOND
+            while self._attempts and self._attempts[0][0] + window <= now:
                 self._attempts.popleft()
             recent = [stamp for stamp, source in self._attempts if source == client]
             if len(self._attempts) >= GLOBAL_LIMIT or len(recent) >= PER_CLIENT:
                 oldest = recent[0] if len(recent) >= PER_CLIENT else self._attempts[0][0]
-                wait = max(1, math.ceil(oldest + WINDOW_SECONDS - now))
+                # 整数纳秒向上取整，避免浮点钟在整秒边界多报一秒。
+                remaining = oldest + window - now
+                wait = (remaining + NS_PER_SECOND - 1) // NS_PER_SECOND
                 raise HTTPException(429, f"尝试过于频繁，请在 {wait} 秒后重试。", headers={"Retry-After": str(wait)})
             # 计算哈希前占用额度，避免并行请求绕过限制。
             self._attempts.append((now, client))

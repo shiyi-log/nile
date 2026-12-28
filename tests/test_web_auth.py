@@ -162,11 +162,13 @@ def test_previous_admin_username_rejected_with_correct_password(client):
     assert client.get("/api/auth/session").json() == ANONYMOUS
 
 
-def test_wrong_credentials_and_rate_limit(client, monkeypatch):
-    now = time.monotonic()
+@pytest.mark.parametrize("now", [95.3, 78.7])
+def test_wrong_credentials_and_rate_limit(client, monkeypatch, now):
+    # 两组起点分别覆盖浮点数在整窗加减后向上、向下舍入。
     # 仅替换认证模块中的时钟，保留测试客户端及事件循环的正常调度。
     clock = Mock()
-    clock.monotonic.return_value = now
+    start_ns = round(now * 1_000_000_000)
+    clock.monotonic_ns.return_value = start_ns
     clock.time.side_effect = time.time
     monkeypatch.setattr(web_auth, "time", clock)
     login_path = "/api/auth/login"
@@ -184,7 +186,12 @@ def test_wrong_credentials_and_rate_limit(client, monkeypatch):
     assert len(set(messages)) == 1
     limited = client.post(login_path, headers={"X-Forwarded-For": "192.0.2.150"}, json=LOGIN)
     assert limited.status_code == 429 and limited.headers["Retry-After"] == str(web_auth.WINDOW_SECONDS)
-    clock.monotonic.return_value += web_auth.WINDOW_SECONDS
+    deadline = start_ns + web_auth.WINDOW_SECONDS * 1_000_000_000
+    for remaining, seconds in [(1_000_000_001, "2"), (1_000_000_000, "1"), (1, "1")]:
+        clock.monotonic_ns.return_value = deadline - remaining
+        response = client.post(login_path, headers={"X-Forwarded-For": "192.0.2.150"}, json=LOGIN)
+        assert response.status_code == 429 and response.headers["Retry-After"] == seconds
+    clock.monotonic_ns.return_value = deadline
     assert client.post(login_path, headers={"X-Forwarded-For": "192.0.2.150"}, json=LOGIN).status_code == 200
 
 

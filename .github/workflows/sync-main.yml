@@ -1,0 +1,81 @@
+name: Verify main mirror
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'shiyi-work/nile' && github.repository_id == '1503369818' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    concurrency:
+      group: nile-sync-main
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: 等待 Mac 镜像服务快进个人 main 并核对两端提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import re
+          import subprocess
+          import time
+
+          source, mirror = "shiyi-work/nile", "shiyi-log/nile"
+          ids = {source: 1503369818, mirror: 1515404068}
+
+          def fail(message):
+              print(f"::error::{message}")
+              raise SystemExit(1)
+
+          def read(repo, path=""):
+              result = subprocess.run(
+                  ["gh", "api", "--hostname", "github.com", "--method", "GET", f"repos/{repo}{path}"],
+                  check=True, capture_output=True, timeout=15,
+              )
+              return json.loads(result.stdout)
+
+          def head(repo):
+              info = read(repo)
+              if (info["id"] != ids[repo] or info["full_name"] != repo or info["archived"]
+                      or info["visibility"] != "public" or info["default_branch"] != "main"
+                      or info["fork"] != (repo == mirror)
+                      or (repo == mirror and (info.get("parent") or {}).get("id") != ids[source])):
+                  fail(f"{repo} 的身份、可见性、默认分支或 Fork 关系发生变化")
+              branch = read(repo, "/branches/main")
+              sha = branch["commit"]["sha"]
+              if branch["name"] != "main" or not re.fullmatch("[0-9a-f]{40}", sha):
+                  fail(f"{repo} main 引用无效")
+              return sha
+
+          deadline = time.monotonic() + 20 * 60
+          while time.monotonic() < deadline:
+              try:
+                  upstream, personal = head(source), head(mirror)
+                  if upstream != personal:
+                      diff = read(source, f"/compare/{personal}...{upstream}?per_page=1")
+                      can_advance = diff["status"] == "ahead" and diff["merge_base_commit"]["sha"] == personal
+                  # 等待时可能又有合并。反向复读两端，避免用不同时间的提交判定成功或分叉。
+                  if (head(mirror), head(source)) != (personal, upstream):
+                      print("核验期间 main 已更新，重新读取最新提交", flush=True)
+                  elif upstream == personal:
+                      print(f"两端 main 一致 {upstream}")
+                      break
+                  elif not can_advance:
+                      fail(f"个人 main {personal} 已领先或分叉，无法快进至组织 main {upstream}")
+                  else:
+                      print(f"等待个人 main 从 {personal} 快进至 {upstream}", flush=True)
+              except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as exc:
+                  print(f"GitHub 读取异常（{type(exc).__name__}），稍后重试", flush=True)
+              time.sleep(30)
+          else:
+              fail("核验超时，请检查 Mac 镜像服务和个人 PR 审查状态后手动补跑")
+          PY
