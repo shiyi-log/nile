@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { createApp, type App } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type Balances, type HistoryEntry } from './api'
 import { useFaucet } from './useFaucet'
@@ -13,17 +13,17 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-let unmount: (() => void) | undefined
+let app: App | undefined
 async function open() {
-  unmount?.()
+  app?.unmount()
   let page!: ReturnType<typeof useFaucet>
-  const host = mount({
+  app = createApp({
     setup() {
       page = useFaucet()
       return () => null
     },
   })
-  unmount = () => host.unmount()
+  app.mount(document.createElement('div'))
   await preview()
   return page
 }
@@ -57,11 +57,19 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  unmount?.()
-  unmount = undefined
+  app?.unmount()
+  app = undefined
   vi.unstubAllEnvs()
   vi.useRealTimers()
   sessionStorage.clear()
+})
+
+it('重新打开页面后，只有当前实例轮询状态', async () => {
+  await open()
+  await open()
+  vi.mocked(api.state).mockClear()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(api.state).toHaveBeenCalledTimes(1)
 })
 
 it('Docker 构建在首次加载和重置时均使用独立账号', async () => {
