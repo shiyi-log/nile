@@ -50,7 +50,7 @@ jobs:
       - name: 前端单元测试、类型检查和生产构建
         working-directory: frontend
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --strict-peer-dependencies
           pnpm test
           pnpm build
 
@@ -60,6 +60,21 @@ jobs:
           test -s frontend/dist/index.html
           uv sync --locked
           uv run --locked pytest -q -rs
+
+      - name: 构建生产镜像并验证启动和健康检查
+        run: |
+          docker build --tag nile:ci .
+          container=$(docker run --detach --network none --health-interval=2s nile:ci)
+          trap 'docker rm --force "$container" >/dev/null' EXIT
+          for _ in {1..30}; do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' "$container")" = healthy ]; then
+              docker exec "$container" test -s frontend/dist/index.html
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::生产镜像未在 60 秒内通过健康检查"
+          exit 1
 
       - name: 桌面和移动端浏览器测试
         working-directory: frontend

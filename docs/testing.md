@@ -35,7 +35,7 @@ cd frontend
 pnpm test
 ```
 
-Vitest 覆盖网页表单、状态展示、领取与定时任务交互。测试使用 happy-dom 和模拟接口。
+Vitest 使用 happy-dom 和模拟接口覆盖网页表单、状态展示、领取与定时任务交互。另有一项 Node 环境测试在临时 Vue 组件中分别写入脚本和模板类型错误，验证 TypeScript 能检测到两处错误。
 
 ### 前端生产构建
 
@@ -44,7 +44,9 @@ cd frontend
 pnpm build
 ```
 
-构建会先运行 `vue-tsc --noEmit` 检查 TypeScript 类型，再由 Vite 生成 `dist/`。构建产物由 FastAPI 同源提供，提交前应确认构建成功。
+构建会先运行 `pnpm typecheck`，再由 Vite 生成 `dist/`。构建产物由 FastAPI 同源提供，提交前应确认构建成功。
+
+TypeScript 7.1 通过 `tsconfig.json` 的 `contentMappers` 检查 Vue 单文件组件。旧版 `vue-tsc` 依赖的 `typescript/lib/tsc` 入口已不可用。`tsc --runExternalCode --noEmit` 会执行项目配置的映射器，因此将预发布的 `@vue/content-mapper` 固定到精确版本。更新前审查映射器和锁文件，安装时使用 `pnpm install --frozen-lockfile --strict-peer-dependencies`。
 
 ### 浏览器端到端测试
 
@@ -71,6 +73,8 @@ pnpm test:e2e
 ## 持续集成与依赖更新
 
 组织仓库的 `ci.yml` 在指向 `main` 的 PR 上检出 GitHub 合并候选，只读运行前端单测、类型检查、生产构建、Python 测试和两种视口的 Playwright 测试。修改 PR 后，核对最新提交的 `PR Agent - Review` 与对应候选的 `Nile CI`。分支落后时先更新再重跑。手动运行 CI 可复查主线。
+
+CI 还会用 Dockerfile 中的 Node 和 Python 基础镜像构建生产镜像，在禁用外部网络且不挂载宿主机目录的容器内验证健康检查和网页入口文件。升级基础镜像时要同时核对原生依赖的 Linux wheel。镜像只用于测试，不推送或发布。
 
 Dependabot 每周检查根目录的 uv、Docker 和 GitHub Actions，以及 `frontend/` 的 pnpm 依赖。安全更新由组织仓库的告警和自动安全更新设置单独控制。更新 PR 同样需要审查和 CI，不自动合并。
 

@@ -5,22 +5,23 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "vue-tsc --noEmit && vite build",
+    "typecheck": "tsc --runExternalCode --noEmit",
+    "build": "pnpm run typecheck && vite build",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "lucide-vue-next": "^0.577.0",
-    "vue": "3.5.42"
+    "lucide-vue-next": "^1.0.0",
+    "vue": "3.5.48"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
-    "@vitejs/plugin-vue": "6.0.9",
-    "typescript": "6.0.3",
-    "vite": "8.3.8",
-    "vitest": "4.1.12",
-    "vue-tsc": "3.3.11",
-    "@types/node": "26.4.0",
+    "@playwright/test": "1.66.1",
+    "@vitejs/plugin-vue": "6.1.2",
+    "@vue/content-mapper": "4.0.0-alpha.20",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2",
+    "@types/node": "26.6.12",
     "happy-dom": "21.0.4"
   },
   "packageManager": "pnpm@10.33.4"
