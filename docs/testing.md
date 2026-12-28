@@ -60,6 +60,10 @@ pnpm test:e2e
 
 ## 提交流程
 
-本地测试通过后，从最新的 `shiyi-work/main` 创建 `codex/*` 功能分支，提交测试或功能改动并推送到 `shiyi-log`，再向 `shiyi-work/main` 创建 Pull Request。PR 中应记录实际执行的测试命令及结果。
+代码和正式版本以 [shiyi-work/nile](https://github.com/shiyi-work/nile)（`upstream`）为准。[shiyi-log/nile](https://github.com/shiyi-log/nile)（`origin`）用于开发和镜像。
+
+从最新的 `upstream/main` 创建 `codex/*` 功能分支。本地测试通过后，将功能分支推送到 `origin`，向 `shiyi-work/nile` 的 `main` 创建 Pull Request，并记录实际执行的测试命令及结果。
+
+合并后，将个人仓库和本地的 `main` 快进到组织仓库的同一提交。若分支已分叉，停止同步并核查差异，禁止强推。发布时先在组织仓库发布，再同步原始标签和附件到个人仓库，逐文件核对 SHA256。
 
 测试失败时先保留失败输出和复现命令，不要以跳过测试代替修复。涉及外部服务的手工验收必须单独记录，并与离线自动化测试结果区分。
