@@ -7,12 +7,20 @@ on:
   push:
     branches: ['ci/verify-*']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+    outputs:
+      artifact:
+        value: ${{ jobs.test.outputs.artifact }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: nile-ci-${{ github.event.pull_request.number || github.ref }}
+  group: nile-ci-${{ github.event.pull_request.number || inputs.release_tag || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +29,8 @@ jobs:
     if: github.repository == 'shiyi-work/nile' && github.repository_id == '1503369818'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +62,8 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --strict-peer-dependencies
           pnpm test
-          pnpm build
+          pnpm typecheck
+          pnpm exec node --input-type=module -e "import {build} from 'vite'; await build({build:{license:true}})"
 
       - name: 后端和仓库同步脚本测试
         run: |
@@ -81,3 +92,24 @@ jobs:
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm test:e2e --forbid-only
+
+      - name: 打包并校验已测试的源码、网页、许可和摘要
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag=${RELEASE_TAG:-$(python -c 'import json; print("v" + json.load(open("frontend/package.json"))["version"])')}
+          python -m tools.release_package "$tag" "$GITHUB_SHA" "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          sha256sum --check SHA256SUMS
+
+      - name: 仅为组织主线发版保留原始构建
+        id: package
+        if: >-
+          inputs.release_tag && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' && github.ref_protected
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nile-${{ inputs.release_tag }}-${{ github.sha }}
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
+          retention-days: 30

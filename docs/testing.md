@@ -84,3 +84,23 @@ Dependabot 每周检查根目录的 uv、Docker 和 GitHub Actions，以及 `fro
 2. 专用 Mac 上的 `com.shiyi-work.nile-main-sync` 每 90 秒检查一次。服务使用经审查后独立安装的 `tools/sync_main.py`，不会从待同步分支加载程序。它检查待同步历史，在个人仓库用组织原始提交建立 `codex/sync-nile-<SHA>` 临时分支和同步 PR。检查须关联当前 PR 和提交。两端复查后只做非强制快进，确认合并记录后按原 SHA 清理临时分支。不要对同步 PR 点击合并或变基。
 3. 同步 App 仅安装到个人 Nile Fork，授予内容、工作流和 PR 读写以及检查只读权限。签名仅在本机完成，私钥不得进入项目、Actions 或发布包。更新服务时先审查新版本，再在受信任的 Mac 上替换已安装副本。
 4. 若 Mac 离线，登录并联网后会补查。可运行 `launchctl kickstart gui/$(id -u)/com.shiyi-work.nile-main-sync` 立即复查，再在组织 Actions 中手动运行 `Verify main mirror`。检查超时、仓库身份变化、出站材料存疑或个人分支领先、分叉时，先检查本机服务日志和同步 PR，确认原因后补跑，禁止强推或降低保护。
+
+## 发布与 Release 镜像
+
+合并不会发版。先通过版本 PR 更新 `pyproject.toml`、`uv.lock`、`frontend/package.json`、`README.md` 和 `CHANGELOG.md`。更新记录首个二级标题写版本标签，正文作为发布说明。稳定版采用 `vX.Y.Z`，预发布支持 `-alpha.N`、`-beta.N`、`-rc.N`。例如标签 `v1.2.3-beta.1` 对应前端 `1.2.3-beta.1` 和 Python `1.2.3b1`。
+
+1. 确认两个仓库主线已对齐，两个仓库的不可变发布保持启用。进入[组织 Release 工作流](https://github.com/shiyi-work/nile/actions/workflows/release.yml)，在受保护的 `main` 选择 `publish`，填入标签及审查通过的完整 40 位主线提交 SHA。打标前主线变化会停止写入。若打标后主线已快进，从原运行重跑失败作业，仅当两端重新对齐且原提交仍是主线祖先时续发，补发旧版保留更新的稳定版为 Latest。
+2. 工作流按标签串行运行，复用只读 CI 完成全套测试，生成含预构建网页和许可的安装包及 `SHA256SUMS`。PR 也演练打包，但不上传正式构建。只有组织发布作业具有内容写权限，单独检出原提交，按构建编号下载，校验源码和摘要后才创建标签和草稿。加入 `manifest.json` 后逐件下载校验，再正式发布。正式构建保留 30 天。
+3. 发布后显式进入镜像验收。专用 Mac 上的 `com.shiyi-work.nile-release-sync` 每 3 分钟检查组织已发布的不可变版本，离线后自动补查。沿用个人 Fork 的 App，本机签名，仅申请该仓库的短时内容写权限。按组织原始标签对象创建引用，保留附注与签名。原样复制标题、说明、预发布状态和三个附件，校验后才发布个人版本。组织作业只读回查两端标签和所有文件的 SHA256，失败时在 Actions 报错。旧的可变版本保留原状。
+4. 首选重跑失败作业。相同标签与 SHA 重新发起时，可复用同仓、同工作流、相同主线提交且测试完整通过的原构建。已有附件逐个比对，只补缺失项。发现同名标签或附件冲突、缺失原构建、主线分叉或权限异常时停止，检查原运行及草稿，禁止强推、覆盖或重新打包已发布版本。镜像失败保留组织发布。回归修复走新 PR 和新版本。
+
+单独复核示例（在组织主线运行，允许主线领先历史标签）：
+
+```bash
+gh workflow run release.yml -R shiyi-work/nile --ref main -f operation=mirror \
+  -f tag=v0.4.1 -f sha=2412339e80b3e0265cf470a4d95c7d6660927e92
+```
+
+若等待超时，在专用 Mac 检查 `~/Library/Application Support/shiyi-work/nile-main-sync/release.log`，排除网络、授权或内容冲突后执行 `launchctl kickstart gui/$(id -u)/com.shiyi-work.nile-release-sync`，再单独运行 `mirror`。它不会重新构建或写组织仓库。已验收的不可变版本按两端元数据和摘要跳过重复下载，工作流每次都对指定版本做完整核验。
+
+Mac 服务使用经审查后从合并提交单独安装的 `tools/{sync_main,release_api,release_package,release,sync_release}.py`，位于上述服务目录的 `tools/` 下。入口为隔离 Python 的 `-IB` 模式和 `sync_release.py` 绝对路径，可追加一个标签强制复核。依赖同目录下现有的本机签名服务 `worker.get_token(contents_only=True)` 和撤销接口。仅在本机更新受控副本，禁止从待同步仓库执行代码或向 Actions 提供签名材料。

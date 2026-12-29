@@ -1,0 +1,118 @@
+name: Release
+run-name: ${{ inputs.operation }} ${{ inputs.tag }} at ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 发布新版本或单独同步、核验已有版本
+        required: true
+        type: choice
+        default: mirror
+        options: [mirror, publish]
+      tag:
+        description: 版本标签，如 v0.4.1
+        required: true
+        type: string
+      sha:
+        description: 发布提交的完整 40 位 SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nile-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_SHA: ${{ inputs.sha }}
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'shiyi-work/nile' && github.repository_id == '1503369818' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      run: ${{ steps.plan.outputs.run }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          if [ "$OPERATION" = mirror ]; then
+            echo 'mode=mirror' >> "$GITHUB_OUTPUT"
+          else
+            test "$OPERATION" = publish
+            python3 -m tools.publish plan
+          fi
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.mode == 'build'
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ inputs.tag }}
+
+  publish:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && inputs.operation == 'publish' &&
+      ((needs.plan.outputs.mode == 'build' && needs.build.result == 'success') ||
+      needs.plan.outputs.mode == 'resume')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: 限定唯一的构建编号
+        env:
+          ARTIFACT_ID: ${{ needs.plan.outputs.artifact || needs.build.outputs.artifact }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact || needs.build.outputs.artifact }}
+          run-id: ${{ needs.plan.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
+          merge-multiple: true
+          digest-mismatch: error
+      - name: 复查提交和产物，创建标签、校验草稿并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ needs.plan.outputs.run || github.run_id }}
+        run: python3 -m tools.publish publish
+
+  mirror:
+    needs: [plan, publish]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.publish.result == 'success' || needs.plan.outputs.mode == 'published' ||
+      needs.plan.outputs.mode == 'mirror')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 等待 Mac 同步并逐文件下载验证
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m tools.publish mirror
