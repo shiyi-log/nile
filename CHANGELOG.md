@@ -1,5 +1,15 @@
 # 更新记录
 
+## v0.4.1
+
+- 修复管理员登录限流在整秒边界可能多提示等待 1 秒的问题。页面提示和 HTTP `Retry-After` 返回相同的等待秒数，限流窗口与尝试次数不变。
+- 网页图标迁移到 `@lucide/vue`，部分图标的线条略有调整。新增桌面和手机端回归测试，检查密码显隐、主导航、帮助按钮和网络选择箭头。
+- 更新 FastAPI、Telethon、cryptography 等依赖。Docker 改用 Node.js 26 构建网页，使用 Python 3.15 运行服务。本机默认仍用 Python 3.14。
+- 更新 Vue 和 TypeScript 工具链，使用锁定版本的 Vue 映射器检查组件脚本和模板。升级 happy-dom，移除测试工具引入的 glob 和 minimatch 依赖链。
+- 在组织仓库启用持续集成、Dependabot 和主分支镜像验证。正式版本由 [shiyi-work/nile](https://github.com/shiyi-work/nile/releases) 发布。
+
+从 v0.4.0 升级无需迁移账号或预约数据。使用 Git 更新时请按 [网页安装说明](README.md#独立网页) 重新构建前端，Docker 部署请重新构建镜像。
+
 ## v0.4.0
 
 - 公网管理员登录名从 `admin` 改为 `nile_admin`。升级后请使用新登录名和原密码，旧登录名已停用。
