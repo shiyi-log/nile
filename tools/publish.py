@@ -116,14 +116,15 @@ def publish_source(api, tag, sha, folder, run):
     if record:
         release.check(record, draft=True)
     oid = tag_object(api, SOURCE, tag, sha)
-    check_main(api, sha, pinned=oid is not None)
+    main = check_main(api, sha, pinned=oid is not None)
     require(tag_object(api, TARGET, tag, sha) is None, "发布前个人标签已存在")
     original = oid if oid is not None else sha
     ensure_tag(api, SOURCE, release, original)
     draft = stage(api, SOURCE, release, record)
     files["manifest.json"] = manifest(release, draft, files, run)
     check_files(release, files, draft["id"], checkout=True)
-    publish(api, SOURCE, release, draft, files, original, latest=not release.prerelease)
+    publish(api, SOURCE, release, draft, files, original,
+            latest=not release.prerelease, expected_main=main)
 
 
 def main(command):

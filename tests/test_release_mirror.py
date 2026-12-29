@@ -356,8 +356,45 @@ def test_tag_appearing_during_upload_blocks_organization_publication():
     api.refs[TARGET] = SHA
     files = {spec.package: b"package", "manifest.json": b"{}", "SHA256SUMS": b"sums"}
     with pytest.raises(Stop, match="同名标签"):
-        release.publish(api, SOURCE, spec, draft, files, SHA, latest=True)
+        release.publish(api, SOURCE, spec, draft, files, SHA, latest=True, expected_main=SHA)
     assert api.original["draft"] and not any(w[0] == "PATCH" for w in api.writes)
+
+
+def test_tag_depth_limit_stops_before_writing():
+    api = MirrorAPI()
+    nested = [f"{i:040x}" for i in range(9)]
+    api.refs[SOURCE] = ANNOTATION
+    nested[0] = ANNOTATION
+    seen = []
+
+    def read(path):
+        if "/git/tags/" in path:
+            oid = path.rsplit("/", 1)[1]
+            seen.append(oid)
+            return dict(sha=oid, object=dict(type="tag", sha=nested[len(seen)]))
+        return api(path)
+
+    with pytest.raises(Stop, match="层级过深"):
+        release.tag_object(read, SOURCE, api.tag, SHA)
+    assert seen == nested[:8] and not api.writes
+
+
+def test_both_heads_advance_during_upload_requires_recheck(monkeypatch):
+    api = MirrorAPI()
+    api.heads = {SOURCE: SHA, TARGET: SHA}
+    upload = api.upload
+
+    def advance(*args):
+        upload(*args)
+        api.heads = {SOURCE: MAIN, TARGET: MAIN}
+
+    monkeypatch.setattr(api, "upload", advance)
+    with pytest.raises(Stop, match="上传期间"):
+        release.mirror(api, api.tag, SHA, apply=True)
+    assert api.personal["draft"] and not any(w[0] == "PATCH" for w in api.writes)
+    api.writes.clear()
+    assert release.mirror(api, api.tag, SHA, apply=True)
+    assert api.writes == [("PATCH", "releases/2", {"draft": False, "make_latest": "true"})]
 
 
 def test_mac_isolated_entrypoint_uses_installed_copy_only(tmp_path):

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 from tools.release_package import verify_archive
-from tools.sync_main import SOURCE, TARGET, check_text, head, require
+from tools.sync_main import SOURCE, TARGET, Stop, check_text, head, require
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"v({NUMBER}\.{NUMBER}\.{NUMBER})(?:-(alpha|beta|rc)\.({NUMBER}))?")
@@ -64,7 +64,7 @@ def releases(api, repo):
             result[tag] = record
         if len(batch) < 100:
             return result
-    raise RuntimeError("无法完整列出 Release")
+    raise Stop("无法完整列出 Release")
 
 
 def tag_object(api, repo, tag, sha):
@@ -87,7 +87,7 @@ def tag_object(api, repo, tag, sha):
         require(annotated["sha"] == obj["sha"], "附注标签不匹配")
         check_text(json.dumps(annotated, ensure_ascii=False).encode())
         obj = annotated["object"]
-    raise RuntimeError("附注标签层级过深")
+    raise Stop("附注标签层级过深")
 
 
 def ensure_tag(api, repo, release, oid):
@@ -161,7 +161,7 @@ def stage(api, repo, release, record):
     return record
 
 
-def publish(api, repo, release, draft, files, oid, *, latest):
+def publish(api, repo, release, draft, files, oid, *, latest, expected_main):
     """只追加缺少的附件。中途失败后重新读取远端，绝不覆盖。"""
     path = f"repos/{repo}/releases/{draft['id']}"
     release.check(draft, draft=True)
@@ -174,12 +174,13 @@ def publish(api, repo, release, draft, files, oid, *, latest):
     release.check(ready, draft=True)
     require(read_assets(api, repo, ready, release) == files, "发布前下载复核失败")
     require(tag_object(api, repo, release.tag, release.sha) == oid, "发布前标签发生变化")
-    check_main(api, release.sha, pinned=True)
     if repo == SOURCE:
         require(tag_object(api, TARGET, release.tag, release.sha) is None, "发布前个人仓库出现同名标签")
         if latest:
             current = api(f"repos/{SOURCE}/releases/latest")["tag_name"]
             latest = stable_number(release.tag) > stable_number(current)
+    # 同一次上传必须保持两端主线不变。下次重试可在快进后重新确认祖先关系。
+    require(check_main(api, release.sha, pinned=True) == expected_main, "上传期间主分支已变更，保留草稿")
     api(path, method="PATCH", data={"draft": False, "make_latest": "true" if latest else "false"})
     done = api(path)
     release.check(done, draft=False)
@@ -220,7 +221,7 @@ def mirror(api, tag, sha, *, apply=False):
         ensure_tag(api, TARGET, release, oid)
         draft = stage(api, TARGET, release, record)
         latest = not release.prerelease and api(f"repos/{SOURCE}/releases/latest")["id"] == upstream["id"]
-        publish(api, TARGET, release, draft, files, oid, latest=latest)
+        publish(api, TARGET, release, draft, files, oid, latest=latest, expected_main=main)
     else:
         return False
     print(f"{tag} {sha} 两端标签对象、发布信息及 {len(files)} 个附件一致", flush=True)
