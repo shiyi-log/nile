@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, Copy, CircleAlert } from 'lucide-vue-next'
+import { Check, Copy, CircleAlert } from '@lucide/vue'
 import { onBeforeUnmount, shallowRef } from 'vue'
 
 const props = defineProps<{ text: string; label: string }>()

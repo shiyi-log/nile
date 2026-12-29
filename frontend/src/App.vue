@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import {
-  ArrowUpRight, BookUser, CalendarClock, CircleHelp, Droplets, History, Info, LoaderCircle,
+  ArrowUpRight, BookUser, CalendarClock, CircleQuestionMark, Droplets, History, Info, LoaderCircle,
   KeyRound, LogIn, LogOut, Menu, Moon, Send, ShieldCheck, Sun, X,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { assets, claimLabels, commandCoin, networks, sender, statuses, type AccountPanel, type TelegramAccount } from './api'
 import { useFaucet } from './useFaucet'
 import FaucetForm from './components/FaucetForm.vue'
@@ -125,7 +125,7 @@ const explorer = computed(() => 'https://' + selection.value.network + '.tronsca
         </div>
         <button class="sidebar-action" type="button" :disabled="!!busy" @click="addTelegramAccount"><LogIn :size="17"/>{{ adminName ? '添加 Telegram 账号' : '账号登录' }}</button>
         <button class="sidebar-action" type="button" :disabled="!!busy" @click="openTelegramSettings"><KeyRound :size="17"/>API 设置</button>
-        <button class="sidebar-action" type="button" @click="help = true"><CircleHelp :size="17"/>使用说明</button>
+        <button class="sidebar-action" type="button" @click="help = true"><CircleQuestionMark :size="17"/>使用说明</button>
         <button class="sidebar-action" type="button" @click="dark = !dark"><Sun v-if="dark" :size="17"/><Moon v-else :size="17"/>{{ dark ? '切换浅色模式' : '切换深色模式' }}</button>
         <button v-if="adminName" class="sidebar-action logout" type="button" :disabled="signingOut" @click="$emit('logout')">
           <LogOut :size="17"/>{{ signingOut ? '正在退出…' : '退出登录' }}

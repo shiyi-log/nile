@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowUpRight, RefreshCw, SquareTerminal, Wallet } from 'lucide-vue-next'
+import { ArrowUpRight, RefreshCw, SquareTerminal, Wallet } from '@lucide/vue'
 import { assets, claimLabels, coins, commandCoin, type Asset, type Balances, type Coin, type FaucetGroup } from '../api'
 import CopyButton from './CopyButton.vue'
 import TokenIcon from './TokenIcon.vue'

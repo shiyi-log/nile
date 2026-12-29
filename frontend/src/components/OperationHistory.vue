@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleCheck, History, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { CircleCheck, History, RefreshCw, Trash2 } from '@lucide/vue'
 import { shallowRef } from 'vue'
 import { networks, assets, sender, statuses, type FaucetGroup, type GroupId, type TelegramAccount } from '../api'
 import type { Entry } from '../useOperationHistory'

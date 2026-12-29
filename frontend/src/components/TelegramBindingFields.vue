@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { BookOpen } from 'lucide-vue-next'
+import { BookOpen } from '@lucide/vue'
 import AddressBook from './AddressBook.vue'
 import ModalPanel from './ModalPanel.vue'
 

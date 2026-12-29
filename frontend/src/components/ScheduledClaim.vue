@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarClock, LoaderCircle } from 'lucide-vue-next'
+import { CalendarClock, LoaderCircle } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import { assets, networks, sender, statuses, type FaucetGroup, type ScheduledJob } from '../api'
 import ClaimDetails from './ClaimDetails.vue'

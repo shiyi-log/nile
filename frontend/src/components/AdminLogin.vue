@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, shallowRef, useTemplateRef } from 'vue'
-import { ArrowRight, CircleAlert, Eye, EyeOff, LoaderCircle, LockKeyhole, UserRound } from 'lucide-vue-next'
+import { ArrowRight, CircleAlert, Eye, EyeOff, LoaderCircle, LockKeyhole, UserRound } from '@lucide/vue'
 import { admin, message, type AdminSession } from '../api'
 import NileLandscape from './NileLandscape.vue'
 

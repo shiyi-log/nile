@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { CalendarClock, Clock3, LoaderCircle, ShieldCheck } from 'lucide-vue-next'
+import { CalendarClock, Clock3, LoaderCircle, ShieldCheck } from '@lucide/vue'
 
 const props = defineProps<{
   now: number

@@ -245,6 +245,21 @@ async function sidebarAction(page: Page, name: '账号登录' | 'API 设置') {
   await page.getByRole('button', { name, exact: true }).click()
 }
 
+test('网络箭头不拦截点击，主导航和帮助按钮显示装饰图标', async ({ page }) => {
+  await openFaucet(page)
+  const arrow = page.locator('.network svg.lucide')
+  await expect(arrow).toBeVisible()
+  await expect(arrow).toHaveCSS('pointer-events', 'none')
+
+  await openSidebar(page)
+  const links: NavItem[] = ['水龙头', '地址簿', '操作记录', '定时任务', 'Telegram 账号']
+  for (const name of links) {
+    await expect(navigationLink(page, name).locator('svg.lucide[aria-hidden="true"]')).toBeVisible()
+  }
+  const help = page.getByRole('button', { name: '使用说明', exact: true })
+  await expect(help.locator('svg.lucide[aria-hidden="true"]')).toBeVisible()
+})
+
 test('多账号任务同时存在，刷新后保留首次时间和账号，可单独停止其中一个', async ({ page }) => {
   const until = Math.floor(Date.now() / 1000) + 3600
   const calls = await openFaucet(page, 'failed', {

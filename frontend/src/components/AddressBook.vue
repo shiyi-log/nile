@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import { Check, ChevronLeft, ChevronRight, Search, Wallet } from 'lucide-vue-next'
+import { Check, ChevronLeft, ChevronRight, Search, Wallet } from '@lucide/vue'
 import CopyButton from './CopyButton.vue'
 
 const props = defineProps<{ addresses: string[]; current: string; compact?: boolean }>()

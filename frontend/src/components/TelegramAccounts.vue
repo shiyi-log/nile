@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { CheckCircle2, ChevronRight, KeyRound, LogIn, PencilLine, Plus, Users } from 'lucide-vue-next'
+import { CircleCheck, ChevronRight, KeyRound, LogIn, PencilLine, Plus, Users } from '@lucide/vue'
 import { assets, coins, networks, type Network, type TelegramAccount } from '../api'
 import CopyButton from './CopyButton.vue'
 import TelegramBindingEditor from './TelegramBindingEditor.vue'
@@ -55,7 +55,7 @@ function saved() {
           <TokenIcon type="telegram" :size="25"/>
           <strong>{{ account.label || '独立账号' }}</strong>
           <span class="number">#{{ account.id }}</span>
-          <span v-if="selected === account.id" class="selected"><CheckCircle2 :size="14"/>当前使用</span>
+          <span v-if="selected === account.id" class="selected"><CircleCheck :size="14"/>当前使用</span>
         </div>
         <div v-if="account.address" class="address">
           <span v-if="numbers.has(account.address)" class="wallet">#{{ numbers.get(account.address) }}</span>

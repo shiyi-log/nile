@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
-import { CheckCircle2, KeyRound, LoaderCircle, LogIn, Smartphone } from 'lucide-vue-next'
+import { CircleCheck, KeyRound, LoaderCircle, LogIn, Smartphone } from '@lucide/vue'
 import { type AccountPanel, type TelegramAccount, type TelegramStatus, message, RequestError, telegram } from '../api'
 import ModalPanel from './ModalPanel.vue'
 import TelegramBindingFields from './TelegramBindingFields.vue'
@@ -111,7 +111,7 @@ function verify() {
     </div>
     <template v-else-if="panel === 'settings'">
       <div v-if="saved" class="success" role="status">
-        <CheckCircle2 :size="38"/>
+        <CircleCheck :size="38"/>
         <strong>API 设置已保存</strong>
         <p>新设置将在下次登录时使用，已有登录保持不变。</p>
         <div class="modal-actions">
@@ -122,7 +122,7 @@ function verify() {
       <TelegramSettings v-else :hint="status.apiIdHint" :busy="busy" @save="save"/>
     </template>
     <div v-else-if="step === 'done'" class="success" role="status">
-      <CheckCircle2 :size="38"/>
+      <CircleCheck :size="38"/>
       <strong>登录成功</strong>
       <p>独立账号 #{{ loggedInId }} 已保存在本机。{{ address ? '固定领币地址' : '请先在账号管理中绑定领币地址。' }}</p>
       <code v-if="address">{{ address }}</code>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { ArrowUpRight, KeyRound, LockKeyhole } from 'lucide-vue-next'
+import { ArrowUpRight, KeyRound, LockKeyhole } from '@lucide/vue'
 
 defineProps<{ hint: string | null; busy: boolean }>()
 defineEmits<{ save: [id: string, hash: string] }>()

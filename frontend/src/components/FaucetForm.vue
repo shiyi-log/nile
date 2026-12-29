@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { ArrowUpRight, BookOpen, CalendarClock, Check, ChevronDown, Clock3, LoaderCircle, RotateCcw, Send, SlidersHorizontal, Users } from 'lucide-vue-next'
+import { ArrowUpRight, BookOpen, CalendarClock, Check, ChevronDown, Clock3, LoaderCircle, RotateCcw, Send, SlidersHorizontal, Users } from '@lucide/vue'
 import { claimLabels, type Asset, type FaucetGroup, type RequestData, sender, type TelegramAccount } from '../api'
 import AddressBook from './AddressBook.vue'
 import ModalPanel from './ModalPanel.vue'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUpRight } from 'lucide-vue-next'
+import { ArrowUpRight } from '@lucide/vue'
 import { assets, type HistoryTransaction, type Network } from '../api'
 import CopyButton from './CopyButton.vue'
 import TokenIcon from './TokenIcon.vue'
